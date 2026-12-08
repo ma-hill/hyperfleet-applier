@@ -12,17 +12,18 @@ import (
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/applydesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
 
 type cancelBeforeApplyStore struct {
-	*memory.Store
+	*desiretest.Client
 	cancel context.CancelFunc
 }
 
 func (s cancelBeforeApplyStore) GetApplyDesire(ctx context.Context, id desire.Identity) (desire.ApplyDesire, error) {
-	d, err := s.Store.GetApplyDesire(ctx, id)
+	d, err := s.Client.GetApplyDesire(ctx, id)
 	s.cancel()
 	return d, err
 }
@@ -59,14 +60,16 @@ func TestCanceledLeadershipDoesNotIssueClusterWrites(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				rec := applydesire.New(cancelBeforeApplyStore{Store: store, cancel: cancel},
-					store, dyn, newTestMapper(), testManagementCluster)
+				rec := applydesire.New(
+					cancelBeforeApplyStore{Client: desiretest.New(store, testManagementCluster), cancel: cancel},
+					dyn, newTestMapper(), testManagementCluster)
 				_ = rec.RunOnce(ctx)
 			} else {
 				if _, err := store.CreateDeleteDesire(ctx, desire.DeleteDesire{Identity: id, Owner: testOwner}); err != nil {
 					t.Fatal(err)
 				}
-				_ = deletedesire.New(store, store, dyn, newTestMapper(), testManagementCluster).RunOnce(ctx)
+				_ = deletedesire.New(desiretest.New(store, testManagementCluster), dyn,
+					newTestMapper(), testManagementCluster).RunOnce(ctx)
 			}
 			if ctx.Err() == nil {
 				t.Fatal("test never canceled leadership")

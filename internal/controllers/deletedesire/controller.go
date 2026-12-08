@@ -22,6 +22,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/util"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/reconciler"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
@@ -31,24 +32,20 @@ const (
 	deleteTimeout = 30 * time.Second
 )
 
-// specLister is the read side of the SpecStore.
-// Declaring the narrow interface documents the real dependency and keeps test fakes small.
-type specLister interface {
-	ListDeleteDesires(ctx context.Context, managementCluster string) ([]desire.DeleteDesire, error)
+// desireClient is the Desire Store client surface the reconciler uses:
+// reference lists for discovery, the per-record GET whose status and version
+// decide whether the deletion is still outstanding, and the versioned status
+// write. The concrete *desireclient.Client satisfies it; tests supply a fake
+// over a store.
+type desireClient interface {
+	ListReferences(ctx context.Context, kind desire.DesireType) ([]desireclient.Reference, error)
 	GetDeleteDesire(ctx context.Context, id desire.Identity) (desire.DeleteDesire, error)
-}
-
-// statusWriter updates desire status.
-type statusWriter interface {
-	UpdateDeleteDesireStatus(
-		ctx context.Context, id desire.Identity, status desire.Status, version int64,
-	) (desire.DeleteDesire, error)
+	WriteDeleteStatus(ctx context.Context, id desire.Identity, status desire.Status, version int64) error
 }
 
 // DeleteReconciler reconciles DeleteDesires by deleting resources and confirming absence.
 type DeleteReconciler struct {
-	spec              specLister
-	status            statusWriter
+	client            desireClient
 	dyn               dynamic.Interface
 	mapper            meta.RESTMapper
 	managementCluster string
@@ -57,19 +54,17 @@ type DeleteReconciler struct {
 
 // New creates a new DeleteReconciler.
 func New(
-	spec specLister,
-	status statusWriter,
+	client desireClient,
 	dyn dynamic.Interface,
 	mapper meta.RESTMapper,
 	managementCluster string,
 ) *DeleteReconciler {
 	return &DeleteReconciler{
-		spec:              spec,
-		status:            status,
 		dyn:               dyn,
 		mapper:            mapper,
 		managementCluster: managementCluster,
 		timeout:           deleteTimeout,
+		client:            client,
 	}
 }
 
@@ -84,27 +79,50 @@ func New(
 // and is returned without being recorded on any desire's status.
 // The caller owns the poll loop; RunOnce is one pass.
 func (r *DeleteReconciler) RunOnce(ctx context.Context) error {
-	desires, err := r.spec.ListDeleteDesires(ctx, r.managementCluster)
+	references, err := r.client.ListReferences(ctx, desire.TypeDelete)
 	if err != nil {
 		return fmt.Errorf("delete: list desires for partition %q: %w", r.managementCluster, err)
 	}
 
 	var errs []error
-	for _, d := range desires {
+	for _, ref := range references {
 		// Stop promptly on cancellation instead of recording shutdown as a
 		// per-desire failure across every remaining desire.
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("delete: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
 		}
-		if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
+		dd, err := r.client.GetDeleteDesire(ctx, ref.Identity)
+		if err != nil {
+			if errors.Is(err, desire.ErrNotFound) {
+				// The desire vanished between the list and this fetch;
+				// nothing to delete or record.
+				slog.DebugContext(ctx, "delete: desire deleted before reconcile, skipping",
+					"identity", ref.Identity,
+				)
+				continue
+			}
+			// A failed fetch is one desire's failure, not the pass's: log,
+			// join, and keep reconciling the remaining references.
+			logCtx := hflog.WithResourceType(ctx, "delete_desire")
+			logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(ref.Identity))
+			slog.ErrorContext(logCtx, "delete: fetch desire failed",
+				"identity", ref.Identity,
+				"error", err,
+			)
+			errs = append(errs, fmt.Errorf(
+				"delete: get delete desire %s: %w", util.DescribeIdentity(ref.Identity), err,
+			))
+			continue
+		}
+		if reconcileErr := r.reconcileOne(ctx, dd); reconcileErr != nil {
 			// Handles deadlineExceeded and context canceled
 			if ctx.Err() != nil {
 				return reconcileErr
 			}
 			logCtx := hflog.WithResourceType(ctx, "delete_desire")
-			logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
+			logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(dd.Identity))
 			slog.ErrorContext(logCtx, "delete: reconcile failed",
-				"identity", d.Identity,
+				"identity", dd.Identity,
 				"error", reconcileErr,
 			)
 			errs = append(errs, reconcileErr)
@@ -124,42 +142,20 @@ func (r *DeleteReconciler) reconcileOne(ctx context.Context, d desire.DeleteDesi
 	baseStatus := d.Status
 	version := d.Version
 
-	// Step 1: Pre-flight checks - resolve GVR, validate namespace
 	client, err := r.setupResourceClient(d.Identity)
 	if err != nil {
 		newStatus = preCheckFailed(d.Status, d.Generation, err.Error())
 	} else {
-		// Re-check the desire hasn't already succeeded before deleting, to
-		// shrink the race window against a concurrent update completing the
-		// deletion before this pass executes.
-		dd, err := r.spec.GetDeleteDesire(ctx, d.Identity)
+		newStatus, err = r.executeDelete(ctx, client, d)
 		if err != nil {
-			return fmt.Errorf(
-				"delete: re-check desire %s: %w", util.DescribeIdentity(d.Identity), err,
-			)
-		}
-		if desire.IsDeleted(dd.Status) {
-			// Already completed: restamp ObservedGeneration so a legacy record
-			// does not stay stale forever
-			newStatus = deleted(dd.Status, dd.Generation)
-			baseStatus = dd.Status
-			version = dd.Version
-		} else {
-			// Step 2: Execute the actual delete operation (GET → DELETE → GET)
-			newStatus, err = r.executeDelete(ctx, client, d)
-			if err != nil {
-				// Context cancellation - abort without writing status.
-				return err
-			}
+			return err
 		}
 	}
-	// Step 3: Check to see if newStatus and old status are equal
 	if util.Equal(newStatus, baseStatus) {
 		return nil
 	}
 
-	// Step 4: Update DeleteDesire status with newStatus - will abort if context is canceled
-	if _, err := r.status.UpdateDeleteDesireStatus(ctx, d.Identity, newStatus, version); err != nil {
+	if err := r.client.WriteDeleteStatus(ctx, d.Identity, newStatus, version); err != nil {
 		if errors.Is(err, desire.ErrVersionConflict) {
 			slog.DebugContext(ctx, "delete: status write lost a version race, will retry next pass",
 				"identity", d.Identity,

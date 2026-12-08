@@ -205,7 +205,7 @@ func (c *Client) roundTrip(ctx context.Context, method, path string, payload []b
 	if bearer == "" || strings.ContainsAny(bearer, " \t\r\n") {
 		return nil, errors.New("invalid projected desire store token")
 	}
-	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Authorization", "ServiceAccount "+bearer)
 	req.Header.Set("Accept", "application/json, application/problem+json")
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")

@@ -14,3 +14,8 @@ clients:
   kubernetes:
     # Empty uses in-cluster configuration.
     kube_config_path: ""
+  # desire_store:
+  #   gateway_url: ""
+  #   token_file: ""
+  #   ca_bundle_file: ""
+  #   page_size: 0

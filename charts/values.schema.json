@@ -71,13 +71,52 @@
           ],
           "title": "redis",
           "type": "object"
+        },
+        "desireStore": {
+          "additionalProperties": false,
+          "description": "Desire Store gateway client configuration",
+          "properties": {
+            "gatewayURL": {
+              "default": "",
+              "description": "Desire Store gateway HTTPS origin (e.g. \"https://desire-store.example.com\")",
+              "title": "gatewayURL",
+              "type": "string"
+            },
+            "tokenFile": {
+              "default": "",
+              "description": "Path to the projected ServiceAccount token file for Desire Store authentication",
+              "title": "tokenFile",
+              "type": "string"
+            },
+            "caBundleFile": {
+              "default": "",
+              "description": "Path to the CA bundle PEM file used to verify the Desire Store gateway TLS certificate",
+              "title": "caBundleFile",
+              "type": "string"
+            },
+            "pageSize": {
+              "default": 0,
+              "description": "Desire Store list page size; 0 selects the client default (100)",
+              "title": "pageSize",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "gatewayURL",
+            "tokenFile",
+            "caBundleFile",
+            "pageSize"
+          ],
+          "title": "desireStore",
+          "type": "object"
         }
       },
       "required": [
         "managementCluster",
         "pollInterval",
         "discoveryRefreshInterval",
-        "redis"
+        "redis",
+        "desireStore"
       ],
       "title": "config",
       "type": "object"
@@ -87,6 +126,22 @@
       "description": "Raw config.yaml content that replaces the template-generated config.yaml\nconfigOverride must have the required values management_cluster, poll_interval,\ndiscovery_refresh_interval, and clients.redis.url\nwhen set, default values in config are ignored\nExample: --set-file configOverride=configs/applier.yaml",
       "title": "configOverride",
       "type": "string"
+    },
+    "extraVolumes": {
+      "description": "Extra volumes to add to the controller pod (e.g. for mounting Desire Store token and CA bundle)",
+      "items": {
+        "required": []
+      },
+      "title": "extraVolumes",
+      "type": "array"
+    },
+    "extraVolumeMounts": {
+      "description": "Extra volume mounts to add to the applier container (e.g. for mounting Desire Store token and CA bundle)",
+      "items": {
+        "required": []
+      },
+      "title": "extraVolumeMounts",
+      "type": "array"
     },
     "fullnameOverride": {
       "default": "",

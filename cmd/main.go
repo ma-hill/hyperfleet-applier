@@ -38,7 +38,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/discovery"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/leadership"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/reconciler"
-	desireredis "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/redis"
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 )
 
 var (
@@ -140,6 +140,12 @@ func addConfigOverrideFlags(cmd *cobra.Command) {
 	cmd.Flags().StringP("log-format", "f", "", "Log format. Env: HYPERFLEET_LOG_FORMAT")
 	cmd.Flags().String("log-output", "", "Log output. Env: HYPERFLEET_LOG_OUTPUT")
 	cmd.Flags().String("redis-url", "", "Redis connection URL. Env: HYPERFLEET_REDIS_URL")
+	cmd.Flags().String("desire-store-gateway-url", "",
+		"Desire Store gateway HTTPS origin. Env: HYPERFLEET_DESIRE_STORE_GATEWAY_URL")
+	cmd.Flags().String("desire-store-token-file", "",
+		"Projected desire store token file. Env: HYPERFLEET_DESIRE_STORE_TOKEN_FILE")
+	cmd.Flags().String("desire-store-ca-bundle-file", "",
+		"Desire store gateway CA bundle file. Env: HYPERFLEET_DESIRE_STORE_CA_BUNDLE_FILE")
 	cmd.Flags().String(
 		"kubernetes-kube-config-path", "",
 		"Path to kubeconfig; empty uses in-cluster auth. Env: HYPERFLEET_KUBERNETES_KUBE_CONFIG_PATH",
@@ -214,24 +220,25 @@ func runServe(parent context.Context, cfg *config.Config) error {
 		return err
 	}
 
-	store, closeRedis, err := newRedisStore(ctx, cfg.Clients.Redis.URL)
+	desireClient, err := desireclient.New(cfg.Clients.DesireStore)
 	if err != nil {
-		return err
+		return fmt.Errorf("build desire store client: %w", err)
 	}
-	defer closeRedis()
+	defer desireClient.Close()
 
 	pollInterval := cfg.PollInterval
 
 	controllers := &partitionControllers{
 		interval: pollInterval,
-		syncPartition: func(ctx context.Context) error {
-			return store.SyncPartition(ctx, cfg.ManagementCluster)
-		},
+		// The client is partition-bound at construction, so SyncPartition
+		// takes no argument; it obtains complete reference views of all
+		// three types before the leader starts the controllers.
+		syncPartition: desireClient.SyncPartition,
 		runnables: []reconciler.Runnable{
 			serial.New(pollInterval,
-				applydesire.New(store, store, dyn, mapper, cfg.ManagementCluster),
-				deletedesire.New(store, store, dyn, mapper, cfg.ManagementCluster)),
-			readdesire.New(store, store, dyn, mapper, cfg.ManagementCluster, pollInterval),
+				applydesire.New(desireClient, dyn, mapper, cfg.ManagementCluster),
+				deletedesire.New(desireClient, dyn, mapper, cfg.ManagementCluster)),
+			readdesire.New(desireClient, dyn, mapper, cfg.ManagementCluster, pollInterval),
 		},
 	}
 	leader, err := leadership.New(leaseClient, namespace, cfg.ManagementCluster, uuid.NewString(), controllers)
@@ -308,24 +315,6 @@ func newKubernetesClients(restConfig *rest.Config) (dynamic.Interface, meta.Rese
 	}
 	mapper := restmapper.NewDeferredDiscoveryRESTMapper(discoverycache.NewMemCacheClient(discoveryClient))
 	return dyn, mapper, nil
-}
-
-func newRedisStore(ctx context.Context, redisURL string) (*desireredis.Store, func(), error) {
-	redisOptions, err := redisclient.ParseURL(redisURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("parse Redis URL: %w", err)
-	}
-	redisClient := redisclient.NewClient(redisOptions)
-	cleanup := func() {
-		if closeErr := redisClient.Close(); closeErr != nil {
-			slog.Error("close Redis client", "error", closeErr)
-		}
-	}
-	if pingErr := redisClient.Ping(ctx).Err(); pingErr != nil {
-		cleanup()
-		return nil, nil, fmt.Errorf("connect to Redis: %w", pingErr)
-	}
-	return desireredis.New(redisClient), cleanup, nil
 }
 
 // startRunnables starts every controller concurrently and waits for all of

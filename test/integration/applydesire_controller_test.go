@@ -17,6 +17,7 @@ import (
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/applydesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -60,7 +61,7 @@ func TestEnvtest_ApplyDesire_RepeatedApplyIsNoOp(t *testing.T) {
 	store := memory.New()
 	const name = "cm-envtest-noop"
 
-	r := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	go func() { _ = serial.New(applyPollInterval, r).Start(ctx) }()
 
 	id := configMapIdentity(desire.TypeApply, name)
@@ -130,7 +131,7 @@ func TestEnvtest_ApplyDesire_ForceReclaimsContestedField(t *testing.T) {
 	})
 
 	store := memory.New()
-	r := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	go func() { _ = serial.New(applyPollInterval, r).Start(ctx) }()
 
 	content, err := json.Marshal(map[string]interface{}{
@@ -175,7 +176,7 @@ func TestEnvtest_ApplyDesire_ClusterScopedResourceWithManifestNamespace(t *testi
 	const name = "cr-envtest-stray-ns"
 
 	store := memory.New()
-	r := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	go func() { _ = serial.New(applyPollInterval, r).Start(ctx) }()
 
 	id := clusterRoleIdentity(desire.TypeApply, name)
@@ -204,7 +205,7 @@ func TestEnvtest_ApplyDesire_InvalidManifestGetsKubeAPIErrorStatus(t *testing.T)
 	const name = "pod-envtest-invalid"
 
 	store := memory.New()
-	r := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	go func() { _ = serial.New(applyPollInterval, r).Start(ctx) }()
 
 	content, err := json.Marshal(map[string]interface{}{
@@ -241,7 +242,7 @@ func TestEnvtest_ApplyDesire_NewCRDResolvedAutomatically(t *testing.T) {
 	const name = "widget-envtest-apply"
 
 	store := memory.New()
-	r := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	go func() { _ = serial.New(applyPollInterval, r).Start(ctx) }()
 
 	content, err := json.Marshal(map[string]interface{}{
@@ -278,7 +279,7 @@ func TestEnvtest_ApplyDesire_RBACDeniedApplyGetsKubeAPIError(t *testing.T) {
 	restricted := restrictedRBACClient(t)
 
 	store := memory.New()
-	r := applydesire.New(store, store, restricted, envRESTMapper, testManagementCluster)
+	r := applydesire.New(desiretest.New(store, testManagementCluster), restricted, envRESTMapper, testManagementCluster)
 	t.Cleanup(startController(t, ctx, cancel, serial.New(applyPollInterval, r).Start))
 
 	id := podIdentity(desire.TypeApply, name)

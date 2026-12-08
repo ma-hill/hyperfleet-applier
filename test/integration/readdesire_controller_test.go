@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/readdesire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -77,8 +78,8 @@ func TestEnvtest_ReadDesire_FullLifecycle(t *testing.T) {
 	}
 
 	c := readdesire.New(
-		store, store, envDynamicClient, envRESTMapper, testManagementCluster,
-		100*time.Millisecond,
+		desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper,
+		testManagementCluster, 100*time.Millisecond,
 	)
 	go func() { _ = c.Start(ctx) }()
 
@@ -153,8 +154,8 @@ func TestEnvtest_ReadDesire_ClusterScopedResource(t *testing.T) {
 	}
 
 	c := readdesire.New(
-		store, store, envDynamicClient, envRESTMapper, testManagementCluster,
-		100*time.Millisecond,
+		desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper,
+		testManagementCluster, 100*time.Millisecond,
 	)
 	go func() { _ = c.Start(ctx) }()
 
@@ -198,8 +199,8 @@ func TestEnvtest_ReadDesire_GoroutinesDoNotLeakOnShutdown(t *testing.T) {
 	t.Cleanup(cancel)
 
 	c := readdesire.New(
-		store, store, envDynamicClient, envRESTMapper, testManagementCluster,
-		50*time.Millisecond,
+		desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper,
+		testManagementCluster, 50*time.Millisecond,
 	)
 
 	done := make(chan struct{})
@@ -278,8 +279,8 @@ func TestEnvtest_ReadDesire_NewCRDResolvedAutomatically(t *testing.T) {
 	}
 
 	c := readdesire.New(
-		store, store, envDynamicClient, envRESTMapper, testManagementCluster,
-		50*time.Millisecond,
+		desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper,
+		testManagementCluster, 50*time.Millisecond,
 	)
 	go func() { _ = c.Start(ctx) }()
 
@@ -316,8 +317,8 @@ func TestEnvtest_ReadDesire_RBACDeniedListReportsKubeAPIError(t *testing.T) {
 	}
 
 	c := readdesire.New(
-		store, store, restricted, envRESTMapper, testManagementCluster,
-		50*time.Millisecond, readdesire.WithInformerSyncTimeout(200*time.Millisecond),
+		desiretest.New(store, testManagementCluster), restricted, envRESTMapper,
+		testManagementCluster, 50*time.Millisecond, readdesire.WithInformerSyncTimeout(200*time.Millisecond),
 	)
 	t.Cleanup(startController(t, ctx, cancel, c.Start))
 

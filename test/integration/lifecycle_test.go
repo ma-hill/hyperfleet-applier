@@ -16,6 +16,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/readdesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -53,11 +54,11 @@ func TestEnvtest_ApplyReadDeleteLifecycle(t *testing.T) {
 		t.Fatalf("CreateReadDesire: %v", err)
 	}
 
-	applyR := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
-	deleteR := deletedesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	applyR := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
+	deleteR := deletedesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	readC := readdesire.New(
-		store, store, envDynamicClient, envRESTMapper, testManagementCluster,
-		100*time.Millisecond,
+		desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper,
+		testManagementCluster, 100*time.Millisecond,
 	)
 	go func() { _ = serial.New(50*time.Millisecond, applyR, deleteR).Start(ctx) }()
 	go func() { _ = readC.Start(ctx) }()
@@ -154,11 +155,11 @@ func TestEnvtest_ApplyReadDeleteLifecycle_ClusterScoped(t *testing.T) {
 		t.Fatalf("CreateReadDesire: %v", err)
 	}
 
-	applyR := applydesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
-	deleteR := deletedesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	applyR := applydesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
+	deleteR := deletedesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 	readC := readdesire.New(
-		store, store, envDynamicClient, envRESTMapper, testManagementCluster,
-		100*time.Millisecond,
+		desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper,
+		testManagementCluster, 100*time.Millisecond,
 	)
 	go func() { _ = serial.New(50*time.Millisecond, applyR, deleteR).Start(ctx) }()
 	go func() { _ = readC.Start(ctx) }()

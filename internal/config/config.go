@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
@@ -61,8 +62,9 @@ type LogConfig struct {
 
 // ClientsConfig contains external client configuration.
 type ClientsConfig struct {
-	Redis      RedisConfig      `yaml:"redis" mapstructure:"redis"`
-	Kubernetes KubernetesConfig `yaml:"kubernetes" mapstructure:"kubernetes"`
+	Redis       RedisConfig         `yaml:"redis" mapstructure:"redis"`
+	DesireStore desireclient.Config `yaml:"desire_store" mapstructure:"desire_store"`
+	Kubernetes  KubernetesConfig    `yaml:"kubernetes" mapstructure:"kubernetes"`
 }
 
 // RedisConfig contains Redis connection configuration.
@@ -97,6 +99,10 @@ var viperKeyMappings = map[string]string{
 	"log::format":                           "LOG_FORMAT",
 	"log::output":                           "LOG_OUTPUT",
 	"clients::redis::url":                   "REDIS_URL",
+	"clients::desire_store::gateway_url":    "DESIRE_STORE_GATEWAY_URL",
+	"clients::desire_store::token_file":     "DESIRE_STORE_TOKEN_FILE",
+	"clients::desire_store::ca_bundle_file": "DESIRE_STORE_CA_BUNDLE_FILE",
+	"clients::desire_store::page_size":      "DESIRE_STORE_PAGE_SIZE",
 	"clients::kubernetes::kube_config_path": "KUBERNETES_KUBE_CONFIG_PATH",
 	"poll_interval":                         "POLL_INTERVAL",
 	"discovery_refresh_interval":            "DISCOVERY_REFRESH_INTERVAL",
@@ -110,6 +116,10 @@ var cliFlags = map[string]string{
 	"log-format":                  "log::format",
 	"log-output":                  "log::output",
 	"redis-url":                   "clients::redis::url",
+	"desire-store-gateway-url":    "clients::desire_store::gateway_url",
+	"desire-store-token-file":     "clients::desire_store::token_file",
+	"desire-store-ca-bundle-file": "clients::desire_store::ca_bundle_file",
+	"desire-store-page-size":      "clients::desire_store::page_size",
 	"kubernetes-kube-config-path": "clients::kubernetes::kube_config_path",
 	"poll-interval":               "poll_interval",
 	"discovery-refresh-interval":  "discovery_refresh_interval",
@@ -149,6 +159,10 @@ func LoadConfig(configFile string, flags *pflag.FlagSet) (*Config, error) {
 	if err := v.UnmarshalExact(cfg); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
 	}
+	// The desire store client is partition-bound, and the partition this
+	// applier serves is management_cluster: derive it rather than accept a
+	// separately-configured value that could only ever be a mistake.
+	cfg.Clients.DesireStore.Partition = cfg.ManagementCluster
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("invalid config: %w", err)
 	}
@@ -180,6 +194,23 @@ func (c *Config) Validate() error {
 	if redisURL.Scheme != "unix" && redisURL.Host == "" {
 		return fmt.Errorf("clients.redis.url must include a host")
 	}
+	// Desire store gateway settings follow the desire-store service's
+	// required-settings convention: no defaults, so a misconfigured gateway
+	// stops the applier at startup instead of at the first request. URL, TLS
+	// and CA-bundle validation stay in client.New, which reads and parses
+	// the CA bundle at construction.
+	for field, value := range map[string]string{
+		"clients.desire_store.gateway_url":    c.Clients.DesireStore.GatewayURL,
+		"clients.desire_store.token_file":     c.Clients.DesireStore.TokenFile,
+		"clients.desire_store.ca_bundle_file": c.Clients.DesireStore.CABundleFile,
+	} {
+		if value == "" {
+			return fmt.Errorf("%s is required", field)
+		}
+	}
+	if c.Clients.DesireStore.PageSize < 0 {
+		return fmt.Errorf("clients.desire_store.page_size must not be negative")
+	}
 	if c.Log.Level == "" {
 		return fmt.Errorf("log.level is required")
 	}
@@ -205,5 +236,6 @@ func RedactSecrets(s string) string {
 func (c *Config) Redacted() *Config {
 	copy := *c
 	copy.Clients.Redis.URL = RedactSecrets(copy.Clients.Redis.URL)
+	copy.Clients.DesireStore.GatewayURL = RedactSecrets(copy.Clients.DesireStore.GatewayURL)
 	return &copy
 }

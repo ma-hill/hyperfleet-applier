@@ -85,6 +85,15 @@ Validate configMap required values
 {{- if or (not .managementCluster) (not .redis.url) }}
 {{- fail "config.managementCluster and redis.url is required (or provide configOverride)" }}
 {{- end }}
+{{- if not .desireStore.gatewayURL }}
+{{- fail "config.desireStore.gatewayURL is required (or provide configOverride)" }}
+{{- end }}
+{{- if not .desireStore.tokenFile }}
+{{- fail "config.desireStore.tokenFile is required (or provide configOverride)" }}
+{{- end }}
+{{- if not .desireStore.caBundleFile }}
+{{- fail "config.desireStore.caBundleFile is required (or provide configOverride)" }}
+{{- end }}
 {{- if not .pollInterval }}
 {{- fail "pollInterval is required (or provide configOverride)" }}
 {{- end }}

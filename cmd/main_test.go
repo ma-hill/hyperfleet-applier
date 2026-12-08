@@ -19,8 +19,10 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/readdesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/reconciler"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
 
@@ -78,7 +80,7 @@ const (
 var testConfigMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
 type concurrentStore struct {
-	*memory.Store
+	*desiretest.Client
 	allStarted chan struct{}
 	started    map[desire.DesireType]struct{}
 	mu         sync.Mutex
@@ -86,7 +88,7 @@ type concurrentStore struct {
 
 func newConcurrentStore() *concurrentStore {
 	return &concurrentStore{
-		Store:      memory.New(),
+		Client:     desiretest.New(memory.New(), testManagementCluster),
 		allStarted: make(chan struct{}),
 		started:    make(map[desire.DesireType]struct{}),
 	}
@@ -120,31 +122,20 @@ func (s *concurrentStore) waitForPeers(ctx context.Context, typ desire.DesireTyp
 	}
 }
 
-func (s *concurrentStore) ListApplyDesires(
-	ctx context.Context, managementCluster string,
-) ([]desire.ApplyDesire, error) {
-	if err := s.waitForPeers(ctx, desire.TypeApply); err != nil {
+func (s *concurrentStore) ListReferences(
+	ctx context.Context, kind desire.DesireType,
+) ([]client.Reference, error) {
+	// Gate the read poll loop on the serial apply list reaching its first
+	// pass, as the per-type List methods did before the controllers moved to
+	// reference lists.
+	typ := desire.TypeApply
+	if kind == desire.TypeRead {
+		typ = desire.TypeRead
+	}
+	if err := s.waitForPeers(ctx, typ); err != nil {
 		return nil, err
 	}
-	return s.Store.ListApplyDesires(ctx, managementCluster)
-}
-
-func (s *concurrentStore) ListDeleteDesires(
-	ctx context.Context, managementCluster string,
-) ([]desire.DeleteDesire, error) {
-	if err := s.waitForPeers(ctx, desire.TypeDelete); err != nil {
-		return nil, err
-	}
-	return s.Store.ListDeleteDesires(ctx, managementCluster)
-}
-
-func (s *concurrentStore) ListReadDesires(
-	ctx context.Context, managementCluster string,
-) ([]desire.ReadDesire, error) {
-	if err := s.waitForPeers(ctx, desire.TypeRead); err != nil {
-		return nil, err
-	}
-	return s.Store.ListReadDesires(ctx, managementCluster)
+	return s.Client.ListReferences(ctx, kind)
 }
 
 func TestSerialAndReadReconcileSeededDesires(t *testing.T) {
@@ -200,10 +191,10 @@ func TestSerialAndReadReconcileSeededDesires(t *testing.T) {
 		done <- startRunnables(ctx, []reconciler.Runnable{
 			serial.New(
 				time.Hour,
-				applydesire.New(store, store, dyn, mapper, testManagementCluster),
-				deletedesire.New(store, store, dyn, mapper, testManagementCluster),
+				applydesire.New(store, dyn, mapper, testManagementCluster),
+				deletedesire.New(store, dyn, mapper, testManagementCluster),
 			),
-			readdesire.New(store, store, dyn, mapper, testManagementCluster, time.Hour),
+			readdesire.New(store, dyn, mapper, testManagementCluster, time.Hour),
 		})
 	}()
 

@@ -21,6 +21,11 @@ data:
     clients:
       redis:
         url: {{ .redis.url | quote }}
+      desire_store:
+        gateway_url: {{ .desireStore.gatewayURL | quote }}
+        token_file: {{ .desireStore.tokenFile | quote }}
+        ca_bundle_file: {{ .desireStore.caBundleFile | quote }}
+        page_size: {{ .desireStore.pageSize }}
       kubernetes:
         kube_config_path: {{ .kubeConfigPath | quote }}
       {{- end }}

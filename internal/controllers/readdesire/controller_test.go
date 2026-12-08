@@ -16,7 +16,9 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
 
@@ -180,18 +182,24 @@ func newMultiVersionFakeDynamicClient(t *testing.T) *dynamicfake.FakeDynamicClie
 // erroringSpecLister always fails ListReadDesires - used to prove pollOnce
 // logs and returns without touching status or informers.
 type erroringSpecLister struct {
+	*desiretest.Client
 	err error
 }
 
-func (e erroringSpecLister) ListReadDesires(context.Context, string) ([]desire.ReadDesire, error) {
+func (e erroringSpecLister) ListReferences(
+	context.Context, desire.DesireType,
+) ([]client.Reference, error) {
 	return nil, e.err
 }
 
 type notifyingSpecLister struct {
+	*desiretest.Client
 	called chan<- struct{}
 }
 
-func (n notifyingSpecLister) ListReadDesires(context.Context, string) ([]desire.ReadDesire, error) {
+func (n notifyingSpecLister) ListReferences(
+	context.Context, desire.DesireType,
+) ([]client.Reference, error) {
 	n.called <- struct{}{}
 	return nil, nil
 }
@@ -202,8 +210,8 @@ func TestStart_PollsImmediatelyAndStopsCleanly(t *testing.T) {
 	called := make(chan struct{}, 1)
 	store := memory.New()
 	c := New(
-		notifyingSpecLister{called: called}, store, newFakeDynamicClient(t), newTestMapper(),
-		testManagementCluster, time.Hour,
+		notifyingSpecLister{Client: desiretest.New(store, testManagementCluster), called: called},
+		newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour,
 	)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -241,8 +249,8 @@ func TestPollOnce_UnresolvableGVRRecordsPreCheckFailed(t *testing.T) {
 	seedReadDesire(t, store, id, "owner-1")
 
 	c := New(
-		store, store, newFakeDynamicClient(t), newNoMatchMapper(), testManagementCluster,
-		time.Second,
+		desiretest.New(store, testManagementCluster), newFakeDynamicClient(t), newNoMatchMapper(),
+		testManagementCluster, time.Second,
 	)
 
 	c.pollOnce(ctx)
@@ -274,8 +282,8 @@ func TestPollOnce_ValidDesireStartsInformer(t *testing.T) {
 	seedReadDesire(t, store, id, "owner-1")
 
 	c := New(
-		store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster,
-		time.Second,
+		desiretest.New(store, testManagementCluster), newFakeDynamicClient(t), newTestMapper(),
+		testManagementCluster, time.Second,
 	)
 	t.Cleanup(c.informers.shutdownAll)
 
@@ -297,8 +305,8 @@ func TestPollOnce_DeletedDesireStopsInformer(t *testing.T) {
 	created := seedReadDesire(t, store, id, "owner-1")
 
 	c := New(
-		store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster,
-		time.Second,
+		desiretest.New(store, testManagementCluster), newFakeDynamicClient(t), newTestMapper(),
+		testManagementCluster, time.Second,
 	)
 	t.Cleanup(c.informers.shutdownAll)
 
@@ -312,13 +320,14 @@ func TestPollOnce_DeletedDesireStopsInformer(t *testing.T) {
 		t.Fatalf("DeleteReadDesire: %v", err)
 	}
 
-	c.spec = erroringSpecLister{err: errors.New("final page unavailable")}
+	c.client = erroringSpecLister{Client: desiretest.New(store, testManagementCluster),
+		err: errors.New("final page unavailable")}
 	c.pollOnce(ctx)
 	if current, exists, _ := c.informers.Lister(id); !exists || current != first {
 		t.Fatal("failed list discarded or restarted the active informer")
 	}
 
-	c.spec = store
+	c.client = desiretest.New(store, testManagementCluster)
 	c.pollOnce(ctx)
 	if _, ok, _ := c.informers.Lister(id); ok {
 		t.Errorf("informer still exists after its ReadDesire was deleted, want none")
@@ -330,12 +339,11 @@ func TestPollOnce_DeletedDesireStopsInformer(t *testing.T) {
 // not attempt any status write (there's nothing to compute a status for).
 func TestPollOnce_ListReadDesiresFailureIsLogAndReturn(t *testing.T) {
 	ctx := context.Background()
-	counting := &countingStatusStore{statusStore: memory.New()}
-	spec := erroringSpecLister{err: errors.New("store unavailable")}
+	counting := &countingStatusClient{Client: desiretest.New(memory.New(), testManagementCluster)}
+	spec := erroringSpecLister{Client: counting.Client, err: errors.New("store unavailable")}
 
 	c := New(
-		spec, counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster,
-		time.Second,
+		spec, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Second,
 	)
 	t.Cleanup(c.informers.shutdownAll)
 
@@ -364,7 +372,8 @@ func TestPollOnce_TargetVersionChangeRebuildsInformerEndToEnd(t *testing.T) {
 	}
 
 	c := New(
-		store, store, newMultiVersionFakeDynamicClient(t), newMultiVersionTestMapper(), testManagementCluster, time.Second,
+		desiretest.New(store, testManagementCluster), newMultiVersionFakeDynamicClient(t),
+		newMultiVersionTestMapper(), testManagementCluster, time.Second,
 	)
 	t.Cleanup(c.informers.shutdownAll)
 

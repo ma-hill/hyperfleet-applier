@@ -260,6 +260,35 @@ config:
     url: ""
   # @schema
   # type: object
+  # required: true
+  # @schema
+  # Desire Store gateway client configuration
+  desireStore:
+    # @schema
+    # type: string
+    # required: true
+    # @schema
+    # -- Desire Store gateway HTTPS origin (e.g. "https://desire-store.example.com")
+    gatewayURL: ""
+    # @schema
+    # type: string
+    # required: true
+    # @schema
+    # -- Path to the projected ServiceAccount token file for Desire Store authentication
+    tokenFile: ""
+    # @schema
+    # type: string
+    # required: true
+    # @schema
+    # -- Path to the CA bundle PEM file used to verify the Desire Store gateway TLS certificate
+    caBundleFile: ""
+    # @schema
+    # type: integer
+    # @schema
+    # -- Desire Store list page size; 0 selects the client default (100)
+    pageSize: 0
+  # @schema
+  # type: object
   # @schema
   # Logging configuration
   log:
@@ -282,6 +311,18 @@ config:
   # type: string
   # @schema
   kubeConfigPath: ""
+
+# @schema
+# type: array
+# @schema
+# -- Extra volumes to add to the controller pod (e.g. for mounting Desire Store token and CA bundle)
+extraVolumes: []
+
+# @schema
+# type: array
+# @schema
+# -- Extra volume mounts to add to the applier container (e.g. for mounting Desire Store token and CA bundle)
+extraVolumeMounts: []
 
 # @schema
 # type: string

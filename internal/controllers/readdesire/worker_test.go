@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/cache"
 
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
@@ -42,22 +43,22 @@ func seedInformer(c *Controller, key desire.Identity, lister cache.GenericLister
 
 // ---- decorators used to observe/inject store behavior -------------------
 
-// countingStatusStore counts UpdateReadDesireStatus calls, to prove the
-// no-op path never reaches the store.
-type countingStatusStore struct {
-	statusStore
+// countingStatusClient counts Read status writes, to prove the no-op path
+// never reaches the store.
+type countingStatusClient struct {
+	*desiretest.Client
 	updateCalls int
 }
 
-func (c *countingStatusStore) UpdateReadDesireStatus(
+func (c *countingStatusClient) WriteReadStatus(
 	ctx context.Context, id desire.Identity, status desire.ReadStatus,
-) (desire.ReadDesire, error) {
+) error {
 	c.updateCalls++
-	return c.statusStore.UpdateReadDesireStatus(ctx, id, status)
+	return c.Client.WriteReadStatus(ctx, id, status)
 }
 
 func assertStatusWriteCounts(
-	t *testing.T, store *countingStatusStore, controller *Controller,
+	t *testing.T, store *countingStatusClient, controller *Controller,
 	wantUpdates int, wantPerformed, wantSkipped, wantFailed uint64,
 ) {
 	t.Helper()
@@ -75,48 +76,48 @@ func assertStatusWriteCounts(
 	}
 }
 
-// erroringStatusStore fails every UpdateReadDesireStatus call with err.
-type erroringStatusStore struct {
-	statusStore
+// erroringStatusClient fails every Read status write with err.
+type erroringStatusClient struct {
+	*desiretest.Client
 	err error
 }
 
-func (e *erroringStatusStore) UpdateReadDesireStatus(
+func (e *erroringStatusClient) WriteReadStatus(
 	context.Context, desire.Identity, desire.ReadStatus,
-) (desire.ReadDesire, error) {
-	return desire.ReadDesire{}, e.err
+) error {
+	return e.err
 }
 
-// flakyStatusStore fails the first update and delegates subsequent updates to
+// flakyStatusClient fails the first write and delegates subsequent writes to
 // the underlying store, modeling a transient backend failure.
-type flakyStatusStore struct {
-	statusStore
+type flakyStatusClient struct {
+	*desiretest.Client
 	remainingFailures int
 }
 
-func (f *flakyStatusStore) UpdateReadDesireStatus(
+func (f *flakyStatusClient) WriteReadStatus(
 	ctx context.Context, id desire.Identity, status desire.ReadStatus,
-) (desire.ReadDesire, error) {
+) error {
 	if f.remainingFailures > 0 {
 		f.remainingFailures--
-		return desire.ReadDesire{}, errTransientUpdate
+		return errTransientUpdate
 	}
-	return f.statusStore.UpdateReadDesireStatus(ctx, id, status)
+	return f.Client.WriteReadStatus(ctx, id, status)
 }
 
 var errTransientUpdate = errors.New("temporary status store outage")
 
-// getErroringStatusStore fails every GetReadDesire call with err - used to
+// getErroringStatusClient fails every GetReadDesire call with err - used to
 // drive sync() into returning a specific error (including context.Canceled/
 // DeadlineExceeded, which never occurs naturally against memory.Store) so
 // processNextWorkItem's Forget-vs-AddRateLimited dispatch can be tested
 // deterministically without needing a real canceled context.
-type getErroringStatusStore struct {
-	statusStore
+type getErroringStatusClient struct {
+	*desiretest.Client
 	err error
 }
 
-func (g *getErroringStatusStore) GetReadDesire(context.Context, desire.Identity) (desire.ReadDesire, error) {
+func (g *getErroringStatusClient) GetReadDesire(context.Context, desire.Identity) (desire.ReadDesire, error) {
 	return desire.ReadDesire{}, g.err
 }
 
@@ -131,7 +132,8 @@ func TestSync_FoundObjectRecordsSynced(t *testing.T) {
 	seedReadDesire(t, store, id, "owner-1")
 
 	obj := newUnstructuredConfigMap("cm-found", "default", map[string]any{testDataKey: "v"})
-	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(desiretest.New(store, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
 
 	if err := c.sync(ctx, id); err != nil {
@@ -167,7 +169,8 @@ func TestSync_SyncedEmptyCacheRecordsNotFound(t *testing.T) {
 	id := readIdentity("default", "cm-empty-cache")
 	seedReadDesire(t, store, id, "owner-1")
 
-	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(desiretest.New(store, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR), true)
 
 	if err := c.sync(ctx, id); err != nil {
@@ -196,7 +199,8 @@ func TestSync_UnsyncedEmptyCacheRecordsKubeAPIError(t *testing.T) {
 	id := readIdentity("default", "cm-unsynced-cache")
 	seedReadDesire(t, store, id, "owner-1")
 
-	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(desiretest.New(store, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR), false)
 
 	if err := c.sync(ctx, id); err != nil {
@@ -225,7 +229,8 @@ func TestSync_NoTrackedInformerRecordsNotFound(t *testing.T) {
 	id := readIdentity("default", "cm-no-informer")
 	seedReadDesire(t, store, id, "owner-1")
 
-	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(desiretest.New(store, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	// No seedInformer call: exercises the "no informer yet" path.
 
 	if err := c.sync(ctx, id); err != nil {
@@ -247,7 +252,8 @@ func TestSync_DeletedDesireIsNoop(t *testing.T) {
 	store := memory.New()
 	id := readIdentity("default", "cm-gone") // never seeded: GetReadDesire returns ErrNotFound
 
-	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(desiretest.New(store, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	if err := c.sync(ctx, id); err != nil {
 		t.Fatalf("sync() error = %v, want nil for a desire that no longer exists", err)
 	}
@@ -256,12 +262,12 @@ func TestSync_DeletedDesireIsNoop(t *testing.T) {
 func TestSync_UnchangedObjectSuppressesStatusWrite(t *testing.T) {
 	ctx := context.Background()
 	base := memory.New()
-	counting := &countingStatusStore{statusStore: base}
+	counting := &countingStatusClient{Client: desiretest.New(base, testManagementCluster)}
 	id := readIdentity("default", "cm-noop")
 	seedReadDesire(t, base, id, "owner-1")
 
 	obj := newUnstructuredConfigMap("cm-noop", "default", map[string]any{testDataKey: "v"})
-	c := New(base, counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
 
 	if err := c.sync(ctx, id); err != nil {
@@ -292,7 +298,8 @@ func TestSync_ServerMetadataChangeSuppressesStatusWrite(t *testing.T) {
 			seedReadDesire(t, base, id, "owner-1")
 
 			initial := newUnstructuredConfigMap(id.Name, id.Namespace, map[string]any{testDataKey: "value"})
-			first := New(base, base, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+			first := New(desiretest.New(base, testManagementCluster), newFakeDynamicClient(t),
+				newTestMapper(), testManagementCluster, time.Hour)
 			seedInformer(first, id, newLister(t, configMapGVR, initial), true)
 			if err := first.sync(ctx, id); err != nil {
 				t.Fatalf("sync() [initial] error = %v, want nil", err)
@@ -314,8 +321,8 @@ func TestSync_ServerMetadataChangeSuppressesStatusWrite(t *testing.T) {
 				t.Fatalf("unhandled test field %q", tt.field)
 			}
 
-			counting := &countingStatusStore{statusStore: base}
-			second := New(base, counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+			counting := &countingStatusClient{Client: desiretest.New(base, testManagementCluster)}
+			second := New(counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 			seedInformer(second, id, newLister(t, configMapGVR, observed), true)
 			if err := second.sync(ctx, id); err != nil {
 				t.Fatalf("sync() [server metadata change] error = %v, want nil", err)
@@ -333,15 +340,16 @@ func TestSync_MeaningfulObjectChangeWritesStatus(t *testing.T) {
 	seedReadDesire(t, base, id, "owner-1")
 
 	initial := newUnstructuredConfigMap(id.Name, id.Namespace, map[string]any{testDataKey: "one"})
-	first := New(base, base, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	first := New(desiretest.New(base, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(first, id, newLister(t, configMapGVR, initial), true)
 	if err := first.sync(ctx, id); err != nil {
 		t.Fatalf("sync() [initial] error = %v, want nil", err)
 	}
 
 	changed := newUnstructuredConfigMap(id.Name, id.Namespace, map[string]any{testDataKey: "two"})
-	counting := &countingStatusStore{statusStore: base}
-	second := New(base, counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	counting := &countingStatusClient{Client: desiretest.New(base, testManagementCluster)}
+	second := New(counting, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(second, id, newLister(t, configMapGVR, changed), true)
 	if err := second.sync(ctx, id); err != nil {
 		t.Fatalf("sync() [changed] error = %v, want nil", err)
@@ -363,9 +371,9 @@ func TestSync_UpdateFailureIsPropagatedForRetry(t *testing.T) {
 	seedReadDesire(t, base, id, "owner-1")
 
 	updateErr := errors.New("status store unavailable")
-	failing := &erroringStatusStore{statusStore: base, err: updateErr}
+	failing := &erroringStatusClient{Client: desiretest.New(base, testManagementCluster), err: updateErr}
 	obj := newUnstructuredConfigMap("cm-update-fails", "default", map[string]any{testDataKey: "v"})
-	c := New(base, failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
 
 	err := c.sync(ctx, id)
@@ -389,9 +397,9 @@ func TestSync_TransientUpdateFailureThenSuccessCountsBothOutcomes(t *testing.T) 
 	id := readIdentity("default", "cm-transient-update")
 	seedReadDesire(t, base, id, "owner-1")
 
-	flaky := &flakyStatusStore{statusStore: base, remainingFailures: 2}
+	flaky := &flakyStatusClient{Client: desiretest.New(base, testManagementCluster), remainingFailures: 2}
 	obj := newUnstructuredConfigMap("cm-transient-update", "default", map[string]any{testDataKey: "v"})
-	c := New(base, flaky, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(flaky, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
 
 	if err := c.sync(ctx, id); !errors.Is(err, errTransientUpdate) {
@@ -499,7 +507,7 @@ func TestSync_VersionMismatchFallback(t *testing.T) {
 				createdLive = created
 			}
 
-			c := New(store, store, dyn, tc.mapper, testManagementCluster, time.Hour)
+			c := New(desiretest.New(store, testManagementCluster), dyn, tc.mapper, testManagementCluster, time.Hour)
 			seedInformer(c, id, newLister(t, configMapGVR, stale), true)
 
 			if err := c.sync(ctx, id); err != nil {
@@ -540,7 +548,8 @@ func TestProcessNextWorkItem_SuccessForgetsKey(t *testing.T) {
 	seedReadDesire(t, store, id, "owner-1")
 	obj := newUnstructuredConfigMap("cm-success", "default", map[string]any{testDataKey: "v"})
 
-	c := New(store, store, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(desiretest.New(store, testManagementCluster), newFakeDynamicClient(t),
+		newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
 	queue := c.queue
 	defer queue.ShutDown()
@@ -566,9 +575,9 @@ func TestProcessNextWorkItem_SuccessForgetsKey(t *testing.T) {
 func TestProcessNextWorkItem_ContextCanceledForgetsKey(t *testing.T) {
 	ctx := context.Background()
 	id := readIdentity("default", "cm-canceled")
-	failing := &getErroringStatusStore{statusStore: memory.New(), err: context.Canceled}
+	failing := &getErroringStatusClient{Client: desiretest.New(memory.New(), testManagementCluster), err: context.Canceled}
 
-	c := New(memory.New(), failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	queue := c.queue
 	defer queue.ShutDown()
 	queue.Add(id)
@@ -586,9 +595,10 @@ func TestProcessNextWorkItem_ContextCanceledForgetsKey(t *testing.T) {
 func TestProcessNextWorkItem_GenericErrorRetries(t *testing.T) {
 	ctx := context.Background()
 	id := readIdentity("default", "cm-retry")
-	failing := &getErroringStatusStore{statusStore: memory.New(), err: errors.New("backend unavailable")}
+	failing := &getErroringStatusClient{
+		Client: desiretest.New(memory.New(), testManagementCluster), err: errors.New("backend unavailable")}
 
-	c := New(memory.New(), failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	queue := c.queue
 	defer queue.ShutDown()
 	queue.Add(id)
@@ -609,10 +619,10 @@ func TestProcessNextWorkItem_UpdateFailureRetries(t *testing.T) {
 	id := readIdentity("default", "cm-update-retry")
 	seedReadDesire(t, base, id, "owner-1")
 	updateErr := errors.New("status store unavailable")
-	failing := &erroringStatusStore{statusStore: base, err: updateErr}
+	failing := &erroringStatusClient{Client: desiretest.New(base, testManagementCluster), err: updateErr}
 	obj := newUnstructuredConfigMap("cm-update-retry", "default", map[string]any{testDataKey: "v"})
 
-	c := New(base, failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	c := New(failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	seedInformer(c, id, newLister(t, configMapGVR, obj), true)
 	queue := c.queue
 	defer queue.ShutDown()
@@ -635,14 +645,14 @@ func TestPendingReadRecoversAfterClientRetryExhaustion(t *testing.T) {
 	base := memory.New()
 	id := readIdentity("default", "absent")
 	seedReadDesire(t, base, id, "owner")
-	c := New(base, &getErroringStatusStore{statusStore: base, err: client.ErrRetryExhausted},
-		newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
+	failing := &getErroringStatusClient{Client: desiretest.New(base, testManagementCluster), err: client.ErrRetryExhausted}
+	c := New(failing, newFakeDynamicClient(t), newTestMapper(), testManagementCluster, time.Hour)
 	queue := c.queue
 	defer queue.ShutDown()
 	queue.Add(id)
 	require.True(t, c.processNextWorkItem(t.Context()))
 	require.Equal(t, 1, queue.NumRequeues(id))
-	c.status = base
+	c.client = desiretest.New(base, testManagementCluster)
 	require.Eventually(t, func() bool { return queue.Len() == 1 }, time.Second, time.Millisecond)
 	require.True(t, c.processNextWorkItem(t.Context()))
 	got, err := base.GetReadDesire(t.Context(), id)

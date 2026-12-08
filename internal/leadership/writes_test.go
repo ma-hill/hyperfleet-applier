@@ -24,6 +24,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/applydesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -86,8 +87,8 @@ func TestLeadershipLossCancelsInFlightWrites(t *testing.T) {
 				return false, nil, nil
 			})
 			loop := serial.New(time.Minute,
-				applydesire.New(store, store, dyn, mapper, partition),
-				deletedesire.New(store, store, dyn, mapper, partition))
+				applydesire.New(desiretest.New(store, partition), dyn, mapper, partition),
+				deletedesire.New(desiretest.New(store, partition), dyn, mapper, partition))
 			r, err := New(client.CoordinationV1(), testNamespace, partition, "replica", loop)
 			if err != nil {
 				t.Fatal(err)

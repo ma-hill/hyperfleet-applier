@@ -27,6 +27,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/applydesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/reconciler"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
@@ -120,11 +121,11 @@ func TestStaleGateBlocksFirstWriteAfterResume(t *testing.T) {
 		return reconciler.WithLeaderGate(gateCtx, &staleGate{lock: lock, bound: time.Minute, cancel: gateCancel})
 	}
 
-	applyErr := applydesire.New(store, store, dyn, mapper, partition).RunOnce(staleCtx())
+	applyErr := applydesire.New(desiretest.New(store, partition), dyn, mapper, partition).RunOnce(staleCtx())
 	if !errors.Is(applyErr, reconciler.ErrLeadershipStale) {
 		t.Fatalf("apply RunOnce error = %v, want ErrLeadershipStale", applyErr)
 	}
-	deleteErr := deletedesire.New(store, store, dyn, mapper, partition).RunOnce(staleCtx())
+	deleteErr := deletedesire.New(desiretest.New(store, partition), dyn, mapper, partition).RunOnce(staleCtx())
 	if !errors.Is(deleteErr, reconciler.ErrLeadershipStale) {
 		t.Fatalf("delete RunOnce error = %v, want ErrLeadershipStale", deleteErr)
 	}
@@ -177,8 +178,8 @@ func TestStaleLeadershipBlocksWritesInsideRenewDeadline(t *testing.T) {
 
 	client := fake.NewClientset()
 	loop := serial.New(time.Hour,
-		applydesire.New(store, store, dyn, mapper, partition),
-		deletedesire.New(store, store, dyn, mapper, partition))
+		applydesire.New(desiretest.New(store, partition), dyn, mapper, partition),
+		deletedesire.New(desiretest.New(store, partition), dyn, mapper, partition))
 	r, err := New(client.CoordinationV1(), testNamespace, partition, "replica", loop)
 	if err != nil {
 		t.Fatal(err)
@@ -386,9 +387,9 @@ func TestWriteContextAbortsRequestAtFreshnessBound(t *testing.T) {
 
 			start := time.Now()
 			if typ == desire.TypeApply {
-				err = applydesire.New(store, store, dyn, mapper, partition).RunOnce(ctx)
+				err = applydesire.New(desiretest.New(store, partition), dyn, mapper, partition).RunOnce(ctx)
 			} else {
-				err = deletedesire.New(store, store, dyn, mapper, partition).RunOnce(ctx)
+				err = deletedesire.New(desiretest.New(store, partition), dyn, mapper, partition).RunOnce(ctx)
 			}
 			if !errors.Is(err, reconciler.ErrLeadershipStale) {
 				t.Fatalf("RunOnce error = %v, want ErrLeadershipStale", err)

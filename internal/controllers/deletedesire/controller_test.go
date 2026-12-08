@@ -16,7 +16,9 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
 
@@ -25,18 +27,18 @@ const (
 	configMapsType = "configmaps"
 )
 
-// completedDeleteSpecStore makes the re-check GetDeleteDesire report doneID as
-// already Deleted, simulating a concurrent update completing the deletion after
-// the desire was listed but before this pass reaches it.
-type completedDeleteSpecStore struct {
-	desire.SpecStore
+// completedDeleteClient makes every GetDeleteDesire of doneID report the
+// desire as already Deleted, simulating a concurrent update completing the
+// deletion after the desire was listed but before this pass reaches it.
+type completedDeleteClient struct {
+	*desiretest.Client
 	doneID desire.Identity
 }
 
-func (s *completedDeleteSpecStore) GetDeleteDesire(
+func (s *completedDeleteClient) GetDeleteDesire(
 	ctx context.Context, id desire.Identity,
 ) (desire.DeleteDesire, error) {
-	dd, err := s.SpecStore.GetDeleteDesire(ctx, id)
+	dd, err := s.Client.GetDeleteDesire(ctx, id)
 	if err != nil {
 		return dd, err
 	}
@@ -46,15 +48,30 @@ func (s *completedDeleteSpecStore) GetDeleteDesire(
 	return dd, nil
 }
 
-// A lister may have collected some items before discovering that the last page failed.
+// partialDeleteList serves one reference and then fails the list, like a
+// lister that collected some items before discovering that the final page
+// failed (PAG-2).
 type partialDeleteList struct {
-	specLister
 	err     error
-	partial desire.DeleteDesire
+	partial desire.Identity
 }
 
-func (s partialDeleteList) ListDeleteDesires(context.Context, string) ([]desire.DeleteDesire, error) {
-	return []desire.DeleteDesire{s.partial}, s.err
+func (s partialDeleteList) ListReferences(
+	ctx context.Context, kind desire.DesireType,
+) ([]client.Reference, error) {
+	return []client.Reference{{Identity: s.partial, Version: 1}}, s.err
+}
+
+func (partialDeleteList) GetDeleteDesire(
+	context.Context, desire.Identity,
+) (desire.DeleteDesire, error) {
+	return desire.DeleteDesire{}, desire.ErrNotFound
+}
+
+func (partialDeleteList) WriteDeleteStatus(
+	context.Context, desire.Identity, desire.Status, int64,
+) error {
+	return nil
 }
 
 func TestIncompleteListCannotDeleteLocalObject(t *testing.T) {
@@ -68,28 +85,34 @@ func TestIncompleteListCannotDeleteLocalObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	failure := errors.New("final page unavailable")
-	status := &countingStatusStore{StatusStore: store}
-	r := New(partialDeleteList{specLister: store, partial: record, err: failure},
-		status, dyn, newTestMapper(), id.ManagementCluster)
+	r := New(partialDeleteList{partial: record.Identity, err: failure},
+		dyn, newTestMapper(), id.ManagementCluster)
 	if err := r.RunOnce(t.Context()); !errors.Is(err, failure) {
 		t.Fatalf("expected list failure, got %v", err)
 	}
-	if len(dyn.Actions()) != 0 || status.updateCalls != 0 {
-		t.Fatalf("incomplete list triggered Kubernetes actions %v or %d status writes", dyn.Actions(), status.updateCalls)
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("incomplete list triggered Kubernetes actions %v", dyn.Actions())
+	}
+	got, getErr := store.GetDeleteDesire(t.Context(), id)
+	if getErr != nil {
+		t.Fatalf("GetDeleteDesire: %v", getErr)
+	}
+	if len(got.Status.Conditions) != 0 {
+		t.Fatalf("incomplete list wrote status %+v", got.Status.Conditions)
 	}
 }
 
-// countingStatusStore counts UpdateDeleteDesireStatus calls
-type countingStatusStore struct {
-	desire.StatusStore
+// countingStatusClient counts status writes.
+type countingStatusClient struct {
+	*desiretest.Client
 	updateCalls int
 }
 
-func (c *countingStatusStore) UpdateDeleteDesireStatus(
+func (c *countingStatusClient) WriteDeleteStatus(
 	ctx context.Context, id desire.Identity, status desire.Status, version int64,
-) (desire.DeleteDesire, error) {
+) error {
 	c.updateCalls++
-	return c.StatusStore.UpdateDeleteDesireStatus(ctx, id, status, version)
+	return c.Client.WriteDeleteStatus(ctx, id, status, version)
 }
 
 // Testing error mapping scenarios
@@ -182,7 +205,7 @@ func TestDeleteRunOnce(t *testing.T) {
 			},
 		)
 
-		dr := New(testStore, testStore, testDynamicClient, testMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, testMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -237,7 +260,7 @@ func TestDeleteRunOnce(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "test-clusterrole"},
 			},
 		)
-		dr := New(testStore, testStore, testDynamicClient, testMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, testMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -316,8 +339,8 @@ func TestDeleteRunOnce(t *testing.T) {
 		}
 
 		dr := New(
-			&completedDeleteSpecStore{SpecStore: baseStore, doneID: id},
-			baseStore, testDynamicClient, testMapper, testManagementCluster,
+			&completedDeleteClient{Client: desiretest.New(baseStore, testManagementCluster), doneID: id},
+			testDynamicClient, testMapper, testManagementCluster,
 		)
 
 		if err := dr.RunOnce(testCtx); err != nil {
@@ -368,7 +391,7 @@ func TestDeleteRunOnce(t *testing.T) {
 			t.Fatalf("seed legacy status: UpdateDeleteDesireStatus() error = %v", err)
 		}
 
-		dr := New(base, base, testDynamicClient, testMapper, testManagementCluster)
+		dr := New(desiretest.New(base, testManagementCluster), testDynamicClient, testMapper, testManagementCluster)
 
 		if err = dr.RunOnce(testCtx); err != nil {
 			t.Fatalf("RunOnce() error = %v, should be nil", err)
@@ -411,7 +434,7 @@ func TestDeleteRunOnce(t *testing.T) {
 			return false, nil, nil // fall through to the default reactor
 		})
 
-		dr := New(testStore, testStore, testDynamicClient, testMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, testMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -465,7 +488,7 @@ func TestDeleteRunOnce(t *testing.T) {
 		testCtx := t.Context()
 
 		testDynamicClient := newFakeDynamicClient(t)
-		dr := New(testStore, testStore, testDynamicClient, testMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, testMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -517,7 +540,7 @@ func TestDeleteRunOnce(t *testing.T) {
 		testDynamicClient := newFakeDynamicClient(t)
 		// Use a mapper that always returns NoMatchError (CRD uninstalled)
 		noMatchMapper := &noMatchMapper{}
-		dr := New(testStore, testStore, testDynamicClient, noMatchMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, noMatchMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -569,7 +592,7 @@ func TestDeleteRunOnce(t *testing.T) {
 		testDynamicClient := newFakeDynamicClient(t)
 		// Use a mapper that returns a generic error (not NoMatchError)
 		errMapper := &errorMapper{}
-		dr := New(testStore, testStore, testDynamicClient, errMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, errMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -626,7 +649,7 @@ func TestDeleteRunOnce(t *testing.T) {
 			return true, nil, getErr
 		})
 
-		dr := New(testStore, testStore, testDynamicClient, testMapper, testManagementCluster)
+		dr := New(desiretest.New(testStore, testManagementCluster), testDynamicClient, testMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{
@@ -688,8 +711,8 @@ func TestDeleteRunOnce(t *testing.T) {
 			},
 		)
 		base := memory.New()
-		counting := &countingStatusStore{StatusStore: base}
-		dr := New(base, counting, testDynamicClient, testMapper, testManagementCluster)
+		counting := &countingStatusClient{Client: desiretest.New(base, testManagementCluster)}
+		dr := New(counting, testDynamicClient, testMapper, testManagementCluster)
 
 		testDesire := desire.DeleteDesire{
 			Identity: desire.Identity{

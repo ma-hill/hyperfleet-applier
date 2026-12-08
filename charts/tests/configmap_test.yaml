@@ -14,6 +14,10 @@ tests:
       config.pollInterval: "2m"
       config.discoveryRefreshInterval: "30s"
       config.redis.url: "redis://redis:6379/0"
+      config.desireStore.gatewayURL: "https://desire-store.example.com"
+      config.desireStore.tokenFile: "/var/run/secrets/hyperfleet/token"
+      config.desireStore.caBundleFile: "/var/run/secrets/hyperfleet/ca-bundle.pem"
+      config.desireStore.pageSize: 0
       config.log.level: info
       config.log.format: json
       config.log.output: stdout
@@ -34,6 +38,11 @@ tests:
             clients:
               redis:
                 url: "redis://redis:6379/0"
+              desire_store:
+                gateway_url: "https://desire-store.example.com"
+                token_file: "/var/run/secrets/hyperfleet/token"
+                ca_bundle_file: "/var/run/secrets/hyperfleet/ca-bundle.pem"
+                page_size: 0
               kubernetes:
                 kube_config_path: ""
 

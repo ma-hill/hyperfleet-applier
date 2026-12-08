@@ -21,6 +21,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -282,107 +283,83 @@ func countActions(actions []k8stesting.Action, verb string, gvr schema.GroupVers
 	return n
 }
 
-// ---- decorators used to observe / inject store behavior ----------------
+// ---- client wrappers used to observe / inject write behavior ------------
 
-type erroringSpecStore struct {
-	desire.SpecStore
-	listErr error
-}
-
-func (e *erroringSpecStore) ListApplyDesires(
-	ctx context.Context, managementCluster string,
-) ([]desire.ApplyDesire, error) {
-	return nil, e.listErr
-}
-
-// staleApplySpecStore makes the re-check GetApplyDesire report goneID as gone
-// (e.g. superseded by a DeleteDesire) after it was listed for this pass.
-type staleApplySpecStore struct {
-	desire.SpecStore
-	goneID desire.Identity
-}
-
-func (s *staleApplySpecStore) GetApplyDesire(
-	ctx context.Context, id desire.Identity,
-) (desire.ApplyDesire, error) {
-	if id == s.goneID {
-		return desire.ApplyDesire{}, desire.ErrNotFound
-	}
-	return s.SpecStore.GetApplyDesire(ctx, id)
-}
-
-type conflictingStatusStore struct {
-	desire.StatusStore
+// conflictingStatusClient fails the first N status writes with a version
+// conflict, then delegates.
+type conflictingStatusClient struct {
+	*desiretest.Client
 	remainingConflicts int
 }
 
-func (c *conflictingStatusStore) UpdateApplyDesireStatus(
+func (c *conflictingStatusClient) WriteApplyStatus(
 	ctx context.Context, id desire.Identity, status desire.Status, version int64,
-) (desire.ApplyDesire, error) {
+) error {
 	if c.remainingConflicts > 0 {
 		c.remainingConflicts--
-		return desire.ApplyDesire{}, desire.ErrVersionConflict
+		return desire.ErrVersionConflict
 	}
-	return c.StatusStore.UpdateApplyDesireStatus(ctx, id, status, version)
+	return c.Client.WriteApplyStatus(ctx, id, status, version)
 }
 
-// erroringStatusStore fails UpdateApplyDesireStatus for one identity with a
+// erroringStatusClient fails the status write for one identity with a
 // non-version-conflict error, exercising reconcileOne's status-write error arm.
-type erroringStatusStore struct {
-	desire.StatusStore
+type erroringStatusClient struct {
+	*desiretest.Client
 	err    error
 	failID desire.Identity
 }
 
-func (e *erroringStatusStore) UpdateApplyDesireStatus(
+func (e *erroringStatusClient) WriteApplyStatus(
 	ctx context.Context, id desire.Identity, status desire.Status, version int64,
-) (desire.ApplyDesire, error) {
+) error {
 	if id == e.failID {
-		return desire.ApplyDesire{}, e.err
+		return e.err
 	}
-	return e.StatusStore.UpdateApplyDesireStatus(ctx, id, status, version)
+	return e.Client.WriteApplyStatus(ctx, id, status, version)
 }
 
-// specBumpOnStatusConflictStore simulates a version race where the spec store
+// specBumpOnStatusConflictClient simulates a version race where the store
 // moves forward (new manifest, bumped Version) while a reconcile pass still
-// holds the list-time snapshot: apply runs against the listed manifest, then
+// holds its fetched snapshot: apply runs against the fetched manifest, then
 // the status CAS fails.
-type specBumpOnStatusConflictStore struct {
-	desire.StatusStore
+type specBumpOnStatusConflictClient struct {
+	*desiretest.Client
 	spec         desire.SpecStore
 	owner        string
 	newSpec      desire.ApplySpec
 	conflictOnce bool
 }
 
-func (s *specBumpOnStatusConflictStore) UpdateApplyDesireStatus(
+func (s *specBumpOnStatusConflictClient) WriteApplyStatus(
 	ctx context.Context, id desire.Identity, status desire.Status, version int64,
-) (desire.ApplyDesire, error) {
+) error {
 	if s.conflictOnce {
-		return s.StatusStore.UpdateApplyDesireStatus(ctx, id, status, version)
+		return s.Client.WriteApplyStatus(ctx, id, status, version)
 	}
 	s.conflictOnce = true
 
 	cur, err := s.spec.GetApplyDesire(ctx, id)
 	if err != nil {
-		return desire.ApplyDesire{}, err
+		return err
 	}
 	if _, err := s.spec.UpdateApplyDesireSpec(ctx, id, s.newSpec, s.owner, cur.Version); err != nil {
-		return desire.ApplyDesire{}, err
+		return err
 	}
-	return desire.ApplyDesire{}, desire.ErrVersionConflict
+	return desire.ErrVersionConflict
 }
 
-type countingStatusStore struct {
-	desire.StatusStore
+// countingStatusClient counts status writes.
+type countingStatusClient struct {
+	*desiretest.Client
 	updateCalls int
 }
 
-func (c *countingStatusStore) UpdateApplyDesireStatus(
+func (c *countingStatusClient) WriteApplyStatus(
 	ctx context.Context, id desire.Identity, status desire.Status, version int64,
-) (desire.ApplyDesire, error) {
+) error {
 	c.updateCalls++
-	return c.StatusStore.UpdateApplyDesireStatus(ctx, id, status, version)
+	return c.Client.WriteApplyStatus(ctx, id, status, version)
 }
 
 // ---- tests ---------------------------------------------------------------
@@ -391,7 +368,8 @@ func TestRunOnce_AppliesNamespacedResourceSuccessfully(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t, newConfigMapObject("cm-1", defaultNamespace))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-1")
 	content := newConfigMapContent(t, "cm-1", defaultNamespace, map[string]string{"key": "value"})
@@ -438,7 +416,8 @@ func TestRunOnce_AppliesClusterScopedResourceSuccessfully(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t, newClusterRoleObject("cr-1"))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity(rbacGroup, "clusterroles", "", "cr-1")
 	seedApplyDesire(t, store, id, "owner-1", newClusterRoleContent(t, "cr-1"))
@@ -476,7 +455,8 @@ func TestRunOnce_ManifestMissingKindFailsToUnmarshal(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t)
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	// Valid JSON, but missing "kind" -- store.Validate() only requires
 	// non-empty valid JSON, so this is a reachable "malformed manifest"
@@ -537,7 +517,8 @@ func TestRunOnce_IncompleteManifestGetsPreCheckFailedStatus(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t)
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	content, marshalErr := json.Marshal(map[string]interface{}{
 		fieldAPIVersion: "v1",
@@ -636,7 +617,8 @@ func TestRunOnce_MismatchedIdentityGetsPreCheckFailed(t *testing.T) {
 			ctx := context.Background()
 			dyn := newFakeDynamicClient(t)
 			store := memory.New()
-			r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+			dc := desiretest.New(store, testManagementCluster)
+			r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 			seedApplyDesire(t, store, tc.id, "owner-1", tc.content(t))
 
@@ -682,7 +664,8 @@ func TestRunOnce_ApplyErrorGetsKubeAPIErrorStatus(t *testing.T) {
 		return true, nil, applyErr
 	})
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-apierr")
 	content := newConfigMapContent(t, "cm-apierr", defaultNamespace, map[string]string{"k": "v"})
@@ -724,7 +707,8 @@ func TestRunOnce_CanceledContextBeforeApplyAborts(t *testing.T) {
 
 	dyn := newFakeDynamicClient(t, newConfigMapObject("cm-cancel-before", defaultNamespace))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-cancel-before")
 	seedApplyDesire(t, store, id, "owner-1",
@@ -775,7 +759,8 @@ func TestRunOnce_ContextCanceledDuringApplyIsNotRecordedAsFailure(t *testing.T) 
 		t.Fatalf("seed healthy status: %v", err)
 	}
 
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 	err := r.RunOnce(ctx)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("RunOnce() error = %v, want it to wrap context.Canceled", err)
@@ -798,7 +783,8 @@ func TestRunOnce_MalformedDesireDoesNotAbortOthers(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t, newConfigMapObject("cm-good", defaultNamespace))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	goodID := applyIdentity("", "configmaps", defaultNamespace, "cm-good")
 	goodContent := newConfigMapContent(t, "cm-good", defaultNamespace, map[string]string{"k": "v"})
@@ -844,8 +830,8 @@ func TestRunOnce_ToleratesStatusVersionConflict(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t, newConfigMapObject("cm-cas", defaultNamespace))
 	base := memory.New()
-	status := &conflictingStatusStore{StatusStore: base, remainingConflicts: 1}
-	r := New(base, status, dyn, newTestMapper(), testManagementCluster)
+	status := &conflictingStatusClient{Client: desiretest.New(base, testManagementCluster), remainingConflicts: 1}
+	r := New(status, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-cas")
 	content := newConfigMapContent(t, "cm-cas", defaultNamespace, map[string]string{"k": "v"})
@@ -906,8 +892,8 @@ func TestRunOnce_StatusWriteErrorDoesNotAbortOthers(t *testing.T) {
 	goodID := applyIdentity("", "configmaps", defaultNamespace, "cm-good-status")
 	badID := applyIdentity("", "configmaps", defaultNamespace, "cm-status-err")
 
-	status := &erroringStatusStore{StatusStore: base, failID: badID, err: statusErr}
-	r := New(base, status, dyn, newTestMapper(), testManagementCluster)
+	status := &erroringStatusClient{Client: desiretest.New(base, testManagementCluster), failID: badID, err: statusErr}
+	r := New(status, dyn, newTestMapper(), testManagementCluster)
 
 	seedApplyDesire(t, base, goodID, "owner-1",
 		newConfigMapContent(t, "cm-good-status", defaultNamespace, map[string]string{"k": "good"}),
@@ -967,7 +953,8 @@ func TestRunOnce_ClusterScopedStrayNamespaceReachesApply(t *testing.T) {
 	const name = "cr-stray-ns"
 	dyn := newFakeDynamicClient(t, newClusterRoleObject(name))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity(rbacGroup, "clusterroles", "", name)
 	content := newClusterRoleContentWithNamespace(t, name, "stray-namespace")
@@ -1022,7 +1009,8 @@ func TestRunOnce_ClusterScopedNonEmptyIdentityNamespaceGetsPreCheckFailed(t *tes
 	const name = "cr-bad-ns"
 	dyn := newFakeDynamicClient(t, newClusterRoleObject(name))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity(rbacGroup, "clusterroles", "ns-a", name)
 	seedApplyDesire(t, store, id, "owner-1", newClusterRoleContent(t, name))
@@ -1063,13 +1051,13 @@ func TestRunOnce_StaleApplyWindowAfterStatusCASConflict(t *testing.T) {
 	listed := newConfigMapContent(t, name, defaultNamespace, map[string]string{"k": "listed"})
 	updated := newConfigMapContent(t, name, defaultNamespace, map[string]string{"k": "updated"})
 
-	status := &specBumpOnStatusConflictStore{
-		StatusStore: base,
-		spec:        base,
-		owner:       "owner-1",
-		newSpec:     desire.ApplySpec{KubeContent: updated},
+	status := &specBumpOnStatusConflictClient{
+		Client:  desiretest.New(base, testManagementCluster),
+		spec:    base,
+		owner:   "owner-1",
+		newSpec: desire.ApplySpec{KubeContent: updated},
 	}
-	r := New(base, status, dyn, newTestMapper(), testManagementCluster)
+	r := New(status, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, name)
 	seeded := seedApplyDesire(t, base, id, "owner-1", listed)
@@ -1140,8 +1128,8 @@ func TestRunOnce_UnchangedDesireSuppressesStatusWrite(t *testing.T) {
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t, newConfigMapObject("cm-noop", defaultNamespace))
 	base := memory.New()
-	counting := &countingStatusStore{StatusStore: base}
-	r := New(base, counting, dyn, newTestMapper(), testManagementCluster)
+	counting := &countingStatusClient{Client: desiretest.New(base, testManagementCluster)}
+	r := New(counting, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-noop")
 	content := newConfigMapContent(t, "cm-noop", defaultNamespace, map[string]string{"k": "v"})
@@ -1209,8 +1197,8 @@ func TestRunOnce_GenerationTransitions(t *testing.T) {
 			ctx := context.Background()
 			dyn := newFakeDynamicClient(t, newConfigMapObject(targetName, defaultNamespace))
 			store := memory.New()
-			counting := &countingStatusStore{StatusStore: store}
-			r := New(store, counting, dyn, newTestMapper(), testManagementCluster)
+			counting := &countingStatusClient{Client: desiretest.New(store, testManagementCluster)}
+			r := New(counting, dyn, newTestMapper(), testManagementCluster)
 			id := applyIdentity("", "configmaps", defaultNamespace, targetName)
 			manifestName := func(valid bool) string {
 				if valid {
@@ -1279,8 +1267,8 @@ func TestRunOnce_IdenticalSpecUpdateKeepsConditionCurrent(t *testing.T) {
 	const targetName = "cm-identical-spec"
 	dyn := newFakeDynamicClient(t, newConfigMapObject(targetName, defaultNamespace))
 	store := memory.New()
-	counting := &countingStatusStore{StatusStore: store}
-	r := New(store, counting, dyn, newTestMapper(), testManagementCluster)
+	counting := &countingStatusClient{Client: desiretest.New(store, testManagementCluster)}
+	r := New(counting, dyn, newTestMapper(), testManagementCluster)
 	id := applyIdentity("", "configmaps", defaultNamespace, targetName)
 	content := newConfigMapContent(t, targetName, defaultNamespace, map[string]string{"k": "v1"})
 	seedApplyDesire(t, store, id, "owner-1", content)
@@ -1326,10 +1314,11 @@ func TestRunOnce_ReturnsErrorOnListFailure(t *testing.T) {
 	ctx := context.Background()
 	base := memory.New()
 	listErr := errors.New("store unavailable")
-	spec := &erroringSpecStore{SpecStore: base, listErr: listErr}
+	spec := desiretest.New(base, testManagementCluster)
+	spec.ListErr = listErr
 	dyn := newFakeDynamicClient(t)
 
-	r := New(spec, base, dyn, newTestMapper(), testManagementCluster)
+	r := New(spec, dyn, newTestMapper(), testManagementCluster)
 
 	if err := r.RunOnce(ctx); err == nil {
 		t.Fatalf("RunOnce() error = nil, want non-nil when SpecStore.ListApplyDesires fails")
@@ -1343,7 +1332,7 @@ func TestRunOnce_UnrecoverableRESTMappingFailureGetsPreCheckFailed(t *testing.T)
 	dyn := newFakeDynamicClient(t)
 	mapper := newUnrecoverableMappingMapper()
 	store := memory.New()
-	r := New(store, store, dyn, mapper, testManagementCluster)
+	r := New(desiretest.New(store, testManagementCluster), dyn, mapper, testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-no-mapping")
 	content := newConfigMapContent(t, "cm-no-mapping", defaultNamespace, map[string]string{"k": "v"})
@@ -1380,7 +1369,8 @@ func TestRunOnce_ManifestMissingNamespaceFallsBackToIdentityNamespace(t *testing
 	ctx := context.Background()
 	dyn := newFakeDynamicClient(t, newConfigMapObject("cm-no-ns-in-manifest", defaultNamespace))
 	store := memory.New()
-	r := New(store, store, dyn, newTestMapper(), testManagementCluster)
+	dc := desiretest.New(store, testManagementCluster)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	id := applyIdentity("", "configmaps", defaultNamespace, "cm-no-ns-in-manifest")
 	content := newConfigMapContentNoNamespace(t, "cm-no-ns-in-manifest", map[string]string{"k": "v"})
@@ -1425,10 +1415,9 @@ func TestRunOnce_SkipsApplyWhenDesireGoneBeforeApply(t *testing.T) {
 	seedApplyDesire(t, store, id, "owner-1",
 		newConfigMapContent(t, "cm-gone", defaultNamespace, map[string]string{"k": "v"}))
 
-	r := New(
-		&staleApplySpecStore{SpecStore: store, goneID: id},
-		store, dyn, newTestMapper(), testManagementCluster,
-	)
+	dc := desiretest.New(store, testManagementCluster)
+	dc.Hide(id, desire.ErrNotFound)
+	r := New(dc, dyn, newTestMapper(), testManagementCluster)
 
 	if err := r.RunOnce(ctx); err != nil {
 		t.Fatalf("RunOnce: %v", err)

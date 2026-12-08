@@ -27,6 +27,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/readdesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -147,8 +148,8 @@ func testEnvtestFailover(t *testing.T, cfg *rest.Config, failRenewal bool) {
 		leaseClient, dyn := replicaClients(t, cfg,
 			electionTransport{fail: &failures[i], writes: &writes[i]})
 		loop := serial.New(50*time.Millisecond,
-			applydesire.New(store, store, dyn, mapper, partition),
-			deletedesire.New(store, store, dyn, mapper, partition))
+			applydesire.New(desiretest.New(store, partition), dyn, mapper, partition),
+			deletedesire.New(desiretest.New(store, partition), dyn, mapper, partition))
 		r, err := New(leaseClient, testNamespace, partition, fmt.Sprintf("replica-%d", i),
 			funcRunnable(func(ctx context.Context) error {
 				n := active.Add(1)
@@ -300,9 +301,9 @@ func TestEnvtestReadDesireRunsOnlyOnLeader(t *testing.T) {
 			electionTransport{fail: &failures[i], lists: &lists[i]})
 		r, err := New(leaseClient, testNamespace, partition, fmt.Sprintf("replica-%d", i),
 			serial.New(time.Hour,
-				applydesire.New(store, store, dyn, mapper, partition),
-				deletedesire.New(store, store, dyn, mapper, partition)),
-			readdesire.New(store, store, dyn, mapper, partition, 50*time.Millisecond))
+				applydesire.New(desiretest.New(store, partition), dyn, mapper, partition),
+				deletedesire.New(desiretest.New(store, partition), dyn, mapper, partition)),
+			readdesire.New(desiretest.New(store, partition), dyn, mapper, partition, 50*time.Millisecond))
 		if err != nil {
 			t.Fatal(err)
 		}

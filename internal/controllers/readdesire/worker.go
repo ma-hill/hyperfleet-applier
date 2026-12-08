@@ -74,7 +74,7 @@ func (c *Controller) sync(ctx context.Context, key desire.Identity) error {
 func (c *Controller) applyStatus(
 	ctx context.Context, id desire.Identity, compute func(d desire.ReadDesire) desire.ReadStatus,
 ) error {
-	d, err := c.status.GetReadDesire(ctx, id)
+	rd, err := c.client.GetReadDesire(ctx, id)
 	if errors.Is(err, desire.ErrNotFound) {
 		return nil
 	}
@@ -82,14 +82,14 @@ func (c *Controller) applyStatus(
 		return fmt.Errorf("readdesire: get read desire %s/%s: %w", id.Namespace, id.Name, err)
 	}
 
-	newStatus := compute(d)
-	if readStatusEqual(newStatus, d.Status) {
+	newStatus := compute(rd)
+	if readStatusEqual(newStatus, rd.Status) {
 		c.skippedWrites.Add(1)
 		logStatusWrite(ctx, id, statusWriteOutcomeSkipped, nil)
 		return nil
 	}
 
-	if _, err := c.status.UpdateReadDesireStatus(ctx, id, newStatus); err != nil {
+	if err := c.client.WriteReadStatus(ctx, id, newStatus); err != nil {
 		c.failedWrites.Add(1)
 		logStatusWrite(ctx, id, statusWriteOutcomeFailed, err)
 		return fmt.Errorf("readdesire: update read desire status %s/%s: %w", id.Namespace, id.Name, err)

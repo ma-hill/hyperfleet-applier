@@ -18,7 +18,9 @@ import (
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/applydesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
 
@@ -28,10 +30,12 @@ const (
 )
 
 type applyLister struct {
-	list func(context.Context) ([]desire.ApplyDesire, error)
+	list func(context.Context) ([]client.Reference, error)
 }
 
-func (l applyLister) ListApplyDesires(ctx context.Context, _ string) ([]desire.ApplyDesire, error) {
+func (l applyLister) ListReferences(
+	ctx context.Context, _ desire.DesireType,
+) ([]client.Reference, error) {
 	return l.list(ctx)
 }
 
@@ -39,11 +43,19 @@ func (applyLister) GetApplyDesire(context.Context, desire.Identity) (desire.Appl
 	return desire.ApplyDesire{}, desire.ErrNotFound
 }
 
-type deleteLister struct {
-	list func(context.Context) ([]desire.DeleteDesire, error)
+func (applyLister) WriteApplyStatus(
+	context.Context, desire.Identity, desire.Status, int64,
+) error {
+	return nil
 }
 
-func (l deleteLister) ListDeleteDesires(ctx context.Context, _ string) ([]desire.DeleteDesire, error) {
+type deleteLister struct {
+	list func(context.Context) ([]client.Reference, error)
+}
+
+func (l deleteLister) ListReferences(
+	ctx context.Context, _ desire.DesireType,
+) ([]client.Reference, error) {
 	return l.list(ctx)
 }
 
@@ -51,21 +63,27 @@ func (deleteLister) GetDeleteDesire(context.Context, desire.Identity) (desire.De
 	return desire.DeleteDesire{}, desire.ErrNotFound
 }
 
+func (deleteLister) WriteDeleteStatus(
+	context.Context, desire.Identity, desire.Status, int64,
+) error {
+	return nil
+}
+
 func TestStart_ReconcilesApplyThenDeleteAndStopsCleanly(t *testing.T) {
 	var order []string
 	applyEntered := make(chan struct{})
 	deleteEntered := make(chan struct{})
 
-	apply := applydesire.New(applyLister{list: func(context.Context) ([]desire.ApplyDesire, error) {
+	apply := applydesire.New(applyLister{list: func(context.Context) ([]client.Reference, error) {
 		order = append(order, "apply")
 		close(applyEntered)
 		return nil, nil
-	}}, nil, nil, nil, testManagementCluster)
-	del := deletedesire.New(deleteLister{list: func(context.Context) ([]desire.DeleteDesire, error) {
+	}}, nil, nil, testManagementCluster)
+	del := deletedesire.New(deleteLister{list: func(context.Context) ([]client.Reference, error) {
 		order = append(order, "delete")
 		close(deleteEntered)
 		return nil, nil
-	}}, nil, nil, nil, testManagementCluster)
+	}}, nil, nil, testManagementCluster)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -102,13 +120,13 @@ func TestStart_ReconcilesApplyThenDeleteAndStopsCleanly(t *testing.T) {
 
 func TestStart_ApplyFailureStillRunsDelete(t *testing.T) {
 	deleteEntered := make(chan struct{})
-	apply := applydesire.New(applyLister{list: func(context.Context) ([]desire.ApplyDesire, error) {
+	apply := applydesire.New(applyLister{list: func(context.Context) ([]client.Reference, error) {
 		return nil, errors.New("list apply desires")
-	}}, nil, nil, nil, testManagementCluster)
-	del := deletedesire.New(deleteLister{list: func(context.Context) ([]desire.DeleteDesire, error) {
+	}}, nil, nil, testManagementCluster)
+	del := deletedesire.New(deleteLister{list: func(context.Context) ([]client.Reference, error) {
 		close(deleteEntered)
 		return nil, nil
-	}}, nil, nil, nil, testManagementCluster)
+	}}, nil, nil, testManagementCluster)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -125,13 +143,13 @@ func TestStart_ApplyFailureStillRunsDelete(t *testing.T) {
 
 func TestStart_CanceledApplySkipsDelete(t *testing.T) {
 	deleteEntered := make(chan struct{})
-	apply := applydesire.New(applyLister{list: func(ctx context.Context) ([]desire.ApplyDesire, error) {
+	apply := applydesire.New(applyLister{list: func(ctx context.Context) ([]client.Reference, error) {
 		return nil, ctx.Err()
-	}}, nil, nil, nil, testManagementCluster)
-	del := deletedesire.New(deleteLister{list: func(context.Context) ([]desire.DeleteDesire, error) {
+	}}, nil, nil, testManagementCluster)
+	del := deletedesire.New(deleteLister{list: func(context.Context) ([]client.Reference, error) {
 		close(deleteEntered)
 		return nil, nil
-	}}, nil, nil, nil, testManagementCluster)
+	}}, nil, nil, testManagementCluster)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -190,8 +208,8 @@ func TestStart_DeletesInTheSamePassAfterApplySuperseded(t *testing.T) {
 	go func() {
 		done <- New(
 			time.Hour,
-			applydesire.New(store, store, dyn, newTestMapper(), testManagementCluster),
-			deletedesire.New(store, store, dyn, newTestMapper(), testManagementCluster),
+			applydesire.New(desiretest.New(store, testManagementCluster), dyn, newTestMapper(), testManagementCluster),
+			deletedesire.New(desiretest.New(store, testManagementCluster), dyn, newTestMapper(), testManagementCluster),
 		).Start(ctx)
 	}()
 

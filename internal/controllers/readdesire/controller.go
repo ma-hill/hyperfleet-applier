@@ -28,6 +28,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 )
 
 const (
@@ -40,23 +41,16 @@ const (
 	workerCount = 4
 )
 
-// specLister is the read side of the SpecStore the controller polls to
-// discover which ReadDesires currently exist, so it knows which per-desire
-// informers should be running.
-type specLister interface {
-	ListReadDesires(ctx context.Context, managementCluster string) ([]desire.ReadDesire, error)
-}
-
-// statusStore is the StatusStore surface sync needs: GetReadDesire for the
-// current Status (to suppress a no-op write and as the LastTransitionTime
-// baseline), and UpdateReadDesireStatus to persist the mirrored result.
-// UpdateReadDesireStatus never checks or advances the desire's Version: per
-// pkg/desire/AGENTS.md, each desire type is its own independent record now,
-// so there's no shared-resource CAS concern for a Read status write to get
-// wrong the way there would be for Apply/Delete.
-type statusStore interface {
+// desireClient is the Desire Store client surface the controller uses:
+// reference lists for the poll loop (identity and target version only - no
+// record content is fetched there), the per-record GET that supplies the
+// current status a new observation is computed against, and the unversioned
+// Read status write. The concrete *desireclient.Client satisfies it; tests
+// supply a fake over a store.
+type desireClient interface {
+	ListReferences(ctx context.Context, kind desire.DesireType) ([]desireclient.Reference, error)
 	GetReadDesire(ctx context.Context, id desire.Identity) (desire.ReadDesire, error)
-	UpdateReadDesireStatus(ctx context.Context, id desire.Identity, status desire.ReadStatus) (desire.ReadDesire, error)
+	WriteReadStatus(ctx context.Context, id desire.Identity, status desire.ReadStatus) error
 }
 
 // Identity, not a separate resource-key type, is used as the workqueue/map
@@ -65,8 +59,7 @@ type statusStore interface {
 // project Type away and reconstruct it later the way a type-erased key would
 // require.
 type Controller struct {
-	spec              specLister
-	status            statusStore
+	client            desireClient
 	dyn               dynamic.Interface
 	mapper            meta.ResettableRESTMapper
 	queue             workqueue.TypedRateLimitingInterface[desire.Identity]
@@ -120,8 +113,7 @@ func WithInformerSyncTimeout(d time.Duration) Option {
 // ListReadDesires is called to discover which ReadDesires currently exist, so
 // their informers can be started or stopped accordingly.
 func New(
-	spec specLister,
-	status statusStore,
+	client desireClient,
 	dyn dynamic.Interface,
 	mapper meta.ResettableRESTMapper,
 	managementCluster string,
@@ -136,8 +128,7 @@ func New(
 		workqueue.DefaultTypedControllerRateLimiter[desire.Identity](),
 	)
 	return &Controller{
-		spec:              spec,
-		status:            status,
+		client:            client,
 		dyn:               dyn,
 		mapper:            mapper,
 		managementCluster: managementCluster,
@@ -231,8 +222,11 @@ func (c *Controller) runPollLoop(ctx context.Context) error {
 // some of this tick's desires would make it tear down informers for
 // still-listed desires it never got to visit.
 func (c *Controller) pollOnce(ctx context.Context) error {
-	desires, err := c.spec.ListReadDesires(ctx, c.managementCluster)
+	references, err := c.client.ListReferences(ctx, desire.TypeRead)
 	if err != nil {
+		// A partition-wide list failure is not attributable to one desire;
+		// log it and let the next tick retry (runPollLoop treats a non-nil
+		// return as "stop now"). Only ctx cancellation returns non-nil.
 		slog.ErrorContext(ctx,
 			"readdesire: list read desires failed",
 			"management_cluster",
@@ -241,47 +235,49 @@ func (c *Controller) pollOnce(ctx context.Context) error {
 			err)
 		return nil
 	}
-
 	// seen is every desire currently listed, regardless of whether its GVR
 	// resolved this tick; want is the subset with a resolved target. Only
 	// seen decides whether an existing informer is stopped - a transient
 	// resolveGVR failure for an already-running desire must not tear down
 	// (and lose the cache of) an otherwise-healthy informer; it should only
 	// prevent starting a new one this tick. See InformerManager.Reconcile.
-	seen := make(map[desire.Identity]struct{}, len(desires))
-	want := make(map[desire.Identity]informerTarget, len(desires))
-	for _, d := range desires {
+	//
+	// The reference alone drives this loop: it carries the Identity and
+	// TargetVersion the poll needs, so no record content is fetched here -
+	// every status decision re-fetches the record through applyStatus.
+	seen := make(map[desire.Identity]struct{}, len(references))
+	want := make(map[desire.Identity]informerTarget, len(references))
+	for _, ref := range references {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return fmt.Errorf("readdesire: poll aborted for management cluster %q: %w", c.managementCluster, ctxErr)
 		}
-
-		key := d.Identity
+		key := ref.Identity
 		seen[key] = struct{}{}
 
-		gvr, err := c.resolveGVR(d.Identity.Group, d.TargetVersion, d.Identity.Resource)
+		gvr, err := c.resolveGVR(ref.Identity.Group, ref.TargetVersion, ref.Identity.Resource)
 		if err != nil {
 			slog.ErrorContext(ctx,
 				"readdesire: resolve GVR failed",
-				"group", d.Identity.Group,
-				"target_version", d.TargetVersion,
-				"resource", d.Identity.Resource,
+				"group", ref.Identity.Group,
+				"target_version", ref.TargetVersion,
+				"resource", ref.Identity.Resource,
 				"error", err)
 
 			msg := fmt.Sprintf("readdesire: no resource mapping for %s/%s/%s: %v",
-				d.Identity.Group, d.TargetVersion, d.Identity.Resource, err)
+				ref.Identity.Group, ref.TargetVersion, ref.Identity.Resource, err)
 
-			if statusErr := c.applyStatus(ctx, d.Identity, func(rd desire.ReadDesire) desire.ReadStatus {
+			if statusErr := c.applyStatus(ctx, ref.Identity, func(rd desire.ReadDesire) desire.ReadStatus {
 				return preCheckFailed(rd.Status, rd.Generation, msg)
 			}); statusErr != nil {
 				slog.ErrorContext(ctx, "readdesire: record precheck failure status failed",
-					"namespace", d.Identity.Namespace,
-					"name", d.Identity.Name,
+					"namespace", ref.Identity.Namespace,
+					"name", ref.Identity.Name,
 					"error", statusErr)
 			}
 
 			continue
 		}
-		want[key] = informerTarget{gvr: gvr, namespace: d.Identity.Namespace, name: d.Identity.Name}
+		want[key] = informerTarget{gvr: gvr, namespace: ref.Identity.Namespace, name: ref.Identity.Name}
 	}
 
 	errors := c.informers.Reconcile(seen, want)

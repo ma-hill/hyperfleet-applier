@@ -18,6 +18,7 @@ import (
 
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/deletedesire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/serial"
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/desiretest"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/memory"
 )
@@ -113,7 +114,7 @@ func TestEnvtest_DeleteDesire_SimpleCases(t *testing.T) {
 				t.Fatalf("CreateDeleteDesire: %v", err)
 			}
 
-			r := deletedesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+			r := deletedesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			go func() { _ = serial.New(deletePollInterval, r).Start(ctx) }()
@@ -162,7 +163,7 @@ func TestEnvtest_DeleteDesire_WaitsForFinalizers(t *testing.T) {
 	t.Cleanup(func() { removeFinalizer(t, pod.Namespace, pod.Name, podFinalizer) })
 
 	store := memory.New()
-	r := deletedesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := deletedesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 
 	id := identity(desire.TypeDelete, "", "pods", "test-ns-finalizers", "test-pod-finalizer")
 	if _, err := store.CreateDeleteDesire(context.Background(), desire.DeleteDesire{Identity: id, Owner: testOwner}); err != nil {
@@ -214,7 +215,7 @@ func TestEnvtest_DeleteDesire_NewCRDResolvedAutomatically(t *testing.T) {
 	t.Cleanup(cancel)
 
 	store := memory.New()
-	r := deletedesire.New(store, store, envDynamicClient, envRESTMapper, testManagementCluster)
+	r := deletedesire.New(desiretest.New(store, testManagementCluster), envDynamicClient, envRESTMapper, testManagementCluster)
 
 	id := widgetIdentity(desire.TypeDelete, deleteWidgetGVR, defaultNamespace, name)
 	if _, err := store.CreateDeleteDesire(ctx, desire.DeleteDesire{Identity: id, Owner: testOwner}); err != nil {
@@ -252,7 +253,7 @@ func TestEnvtest_DeleteDesire_RBACDeniedGetGetsKubeAPIError(t *testing.T) {
 	restricted := restrictedRBACClient(t)
 
 	store := memory.New()
-	r := deletedesire.New(store, store, restricted, envRESTMapper, testManagementCluster)
+	r := deletedesire.New(desiretest.New(store, testManagementCluster), restricted, envRESTMapper, testManagementCluster)
 
 	id := podIdentity(desire.TypeDelete, name)
 	if _, err := store.CreateDeleteDesire(ctx, desire.DeleteDesire{Identity: id, Owner: testOwner}); err != nil {
