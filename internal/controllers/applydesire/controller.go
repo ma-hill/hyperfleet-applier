@@ -20,6 +20,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/util"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/reconciler"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 )
 
 // fieldManager is the single global SSA field manager for the applier,
@@ -49,6 +50,7 @@ type ApplyReconciler struct {
 	status            statusWriter
 	dyn               dynamic.Interface
 	mapper            meta.RESTMapper
+	client            *desireclient.Client
 	managementCluster string
 	applyTimeout      time.Duration
 }
@@ -60,9 +62,9 @@ func New(
 	status statusWriter,
 	dyn dynamic.Interface,
 	mapper meta.RESTMapper,
-	managementCluster string,
-) *ApplyReconciler {
-	return &ApplyReconciler{
+	managementCluster string, client ...*desireclient.Client) *ApplyReconciler {
+
+	applyReconciler := &ApplyReconciler{
 		spec:              spec,
 		status:            status,
 		dyn:               dyn,
@@ -70,6 +72,11 @@ func New(
 		managementCluster: managementCluster,
 		applyTimeout:      applyTimeout,
 	}
+	if len(client) > 0 {
+		applyReconciler.client = client[0]
+	}
+
+	return applyReconciler
 }
 
 // RunOnce lists every ApplyDesire in the partition and reconciles each.
@@ -78,38 +85,71 @@ func New(
 // cancellation aborts immediately and is not written as status.
 // The caller owns the poll loop; RunOnce is one pass.
 func (r *ApplyReconciler) RunOnce(ctx context.Context) error {
-	desires, err := r.spec.ListApplyDesires(ctx, r.managementCluster)
-	if err != nil {
-		return fmt.Errorf("apply: list apply desires for management cluster %q: %w", r.managementCluster, err)
+	var errs []error
+
+	if r.client != nil {
+		references, err := r.client.ListReferences(ctx, desire.TypeApply)
+		if err != nil {
+			return fmt.Errorf("apply: list references for partition %q: %w", r.managementCluster, err)
+		}
+		for _, ref := range references {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("apply: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
+			}
+
+			d, err := r.client.GetApplyDesire(ctx, ref.Identity)
+			if err != nil {
+				return fmt.Errorf("apply: get apply desire for partition %q: %w", r.managementCluster, err)
+			}
+			if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
+				// Handles deadlineExceeded and context canceled
+				if ctx.Err() != nil {
+					return reconcileErr
+				}
+				logCtx := hflog.WithResourceType(ctx, "apply_desire")
+				logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
+				slog.ErrorContext(logCtx, "apply: reconcile failed",
+					"identity", d.Identity,
+					"error", reconcileErr,
+				)
+				errs = append(errs, reconcileErr)
+			}
+		}
+
+	} else {
+		desires, err := r.spec.ListApplyDesires(ctx, r.managementCluster)
+		if err != nil {
+			return fmt.Errorf("apply: list apply desires for management cluster %q: %w", r.managementCluster, err)
+		}
+		for _, d := range desires {
+			// Do not record shutdown as a per-desire failure.
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("apply: reconcile aborted for management cluster %q: %w", r.managementCluster, ctxErr)
+			}
+			// Handles deadlineExceeded, context canceled, and stale leadership.
+			// The stale gate cancels the run context too, but classifying the
+			// error here aborts the pass without logging a failure per desire.
+			if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
+				if errors.Is(reconcileErr, context.Canceled) || errors.Is(reconcileErr, context.DeadlineExceeded) ||
+					errors.Is(reconcileErr, reconciler.ErrLeadershipStale) {
+					return fmt.Errorf(
+						"apply: reconcile desire %s: %w",
+						util.DescribeIdentity(d.Identity), reconcileErr,
+					)
+				}
+				// WithResourceID carries a display-only identity string.
+				logCtx := hflog.WithResourceType(ctx, "apply_desire")
+				logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
+				slog.ErrorContext(logCtx, "apply: reconcile failed",
+					"identity", d.Identity,
+					"error", reconcileErr,
+				)
+				errs = append(errs, reconcileErr)
+			}
+		}
+
 	}
 
-	var errs []error
-	for _, d := range desires {
-		// Do not record shutdown as a per-desire failure.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("apply: reconcile aborted for management cluster %q: %w", r.managementCluster, ctxErr)
-		}
-		// Handles deadlineExceeded, context canceled, and stale leadership.
-		// The stale gate cancels the run context too, but classifying the
-		// error here aborts the pass without logging a failure per desire.
-		if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
-			if errors.Is(reconcileErr, context.Canceled) || errors.Is(reconcileErr, context.DeadlineExceeded) ||
-				errors.Is(reconcileErr, reconciler.ErrLeadershipStale) {
-				return fmt.Errorf(
-					"apply: reconcile desire %s: %w",
-					util.DescribeIdentity(d.Identity), reconcileErr,
-				)
-			}
-			// WithResourceID carries a display-only identity string.
-			logCtx := hflog.WithResourceType(ctx, "apply_desire")
-			logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
-			slog.ErrorContext(logCtx, "apply: reconcile failed",
-				"identity", d.Identity,
-				"error", reconcileErr,
-			)
-			errs = append(errs, reconcileErr)
-		}
-	}
 	return errors.Join(errs...)
 }
 
@@ -185,20 +225,6 @@ func (r *ApplyReconciler) applyToCluster(ctx context.Context, d desire.ApplyDesi
 	var resourceClient dynamic.ResourceInterface = ri
 	if mapping.Scope.Name() == meta.RESTScopeNameNamespace {
 		resourceClient = ri.Namespace(d.Identity.Namespace)
-	}
-
-	// Re-check the desire still exists immediately before applying, to shrink
-	// the race window against a concurrent DeleteDesire removing it from the
-	// SpecStore after this desire was listed
-	if _, err := r.spec.GetApplyDesire(ctx, d.Identity); err != nil {
-		if errors.Is(err, desire.ErrNotFound) {
-			return desire.Status{}, fmt.Errorf(
-				"apply: desire %s deleted before apply: %w", util.DescribeIdentity(d.Identity), err,
-			)
-		}
-		return desire.Status{}, fmt.Errorf(
-			"apply: verify desire %s still exists: %w", util.DescribeIdentity(d.Identity), err,
-		)
 	}
 
 	if err := ctx.Err(); err != nil {

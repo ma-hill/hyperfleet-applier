@@ -27,7 +27,9 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/util/workqueue"
 
+	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/controllers/util"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire"
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 )
 
 const (
@@ -65,12 +67,16 @@ type statusStore interface {
 // project Type away and reconstruct it later the way a type-erased key would
 // require.
 type Controller struct {
-	spec              specLister
-	status            statusStore
-	dyn               dynamic.Interface
-	mapper            meta.ResettableRESTMapper
-	queue             workqueue.TypedRateLimitingInterface[desire.Identity]
-	informers         *InformerManager
+	spec      specLister
+	status    statusStore
+	dyn       dynamic.Interface
+	mapper    meta.ResettableRESTMapper
+	queue     workqueue.TypedRateLimitingInterface[desire.Identity]
+	informers *InformerManager
+	// client is nil unless WithDesireClient was passed: the desire store
+	// gateway replaces the SpecStore/StatusStore for discovery and status
+	// writes. See WithDesireClient.
+	client            *desireclient.Client
 	managementCluster string
 	pollInterval      time.Duration
 	skippedWrites     atomic.Uint64
@@ -82,6 +88,7 @@ type Controller struct {
 type Option func(*options)
 
 type options struct {
+	client              *desireclient.Client
 	informerSyncTimeout time.Duration
 }
 
@@ -110,6 +117,15 @@ func (c *Controller) FailedStatusWrites() uint64 {
 // newly-started informer's initial cache sync.
 func WithInformerSyncTimeout(d time.Duration) Option {
 	return func(o *options) { o.informerSyncTimeout = d }
+}
+
+// WithDesireClient routes desire discovery and status writes through the
+// desire store gateway instead of the SpecStore/StatusStore. When set,
+// pollOnce lists via ListReferences/GetReadDesire and applyStatus reads and
+// writes via the client; the spec/status stores passed to New are unused.
+// The client must be built for this controller's partition.
+func WithDesireClient(client *desireclient.Client) Option {
+	return func(o *options) { o.client = client }
 }
 
 // New builds a Controller bound to one partition (managementCluster).
@@ -142,6 +158,7 @@ func New(
 		mapper:            mapper,
 		managementCluster: managementCluster,
 		pollInterval:      pollInterval,
+		client:            o.client,
 		queue:             queue,
 		informers:         newInformerManager(dyn, queue, o.informerSyncTimeout),
 	}
@@ -231,7 +248,7 @@ func (c *Controller) runPollLoop(ctx context.Context) error {
 // some of this tick's desires would make it tear down informers for
 // still-listed desires it never got to visit.
 func (c *Controller) pollOnce(ctx context.Context) error {
-	desires, err := c.spec.ListReadDesires(ctx, c.managementCluster)
+	desires, err := c.listDesires(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx,
 			"readdesire: list read desires failed",
@@ -306,6 +323,39 @@ func (c *Controller) pollOnce(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// listDesires returns every ReadDesire currently listed for this partition,
+// via the desire store gateway when WithDesireClient was set (one
+// ListReferences call plus one GetReadDesire per reference) or via the
+// SpecStore otherwise. A failure partway through the gateway path leaves the
+// returned list partial, and callers must not feed a partial list into
+// InformerManager.Reconcile - it would tear down informers for desires that
+// are still listed but whose records failed to fetch, the same partial-list
+// hazard pollOnce's ctx-abort comment describes.
+func (c *Controller) listDesires(ctx context.Context) ([]desire.ReadDesire, error) {
+	if c.client == nil {
+		return c.spec.ListReadDesires(ctx, c.managementCluster)
+	}
+
+	references, err := c.client.ListReferences(ctx, desire.TypeRead)
+	if err != nil {
+		return nil, fmt.Errorf("list read desire references for partition %q: %w", c.managementCluster, err)
+	}
+	desires := make([]desire.ReadDesire, 0, len(references))
+	for _, ref := range references {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("list read desires aborted for partition %q: %w", c.managementCluster, ctxErr)
+		}
+		d, err := c.client.GetReadDesire(ctx, ref.Identity)
+		if err != nil {
+			// Stop the whole list rather than skipping this reference:
+			// pollOnce must see either the complete set or none of it.
+			return nil, fmt.Errorf("get read desire %s: %w", util.DescribeIdentity(ref.Identity), err)
+		}
+		desires = append(desires, d)
+	}
+	return desires, nil
 }
 
 // resolveGVR resolves a fully-specified GVR (Group+Version+Resource, all

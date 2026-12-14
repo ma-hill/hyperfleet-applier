@@ -27,16 +27,14 @@ import (
 // Give each 2 MiB service write envelope room plus space for the GET metadata.
 const defaultMaxResponseBytes = 8 << 20
 
-// Config identifies one registered management cluster. Restart the client after
-// replacing CABundleFile. The kubelet may rotate TokenFile between any two requests.
 type Config struct {
-	GatewayURL   string
-	Partition    string
-	TokenFile    string
-	CABundleFile string
-	PageSize     int
-	// MaxResponseBytes bounds a decompressed GET response. Zero selects 8 MiB.
-	MaxResponseBytes int64
+	GatewayURL       string `yaml:"gateway_url" mapstructure:"gateway_url"`
+	TokenFile        string `yaml:"token_file" mapstructure:"token_file"`
+	CABundleFile     string `yaml:"ca_bundle_file" mapstructure:"ca_bundle_file"`
+	Partition        string `yaml:"partition" mapstructure:"partition"`
+	Enabled          bool   `yaml:"enabled" mapstructure:"enabled"`
+	PageSize         int    `yaml:"page_size" mapstructure:"page_size"`
+	MaxResponseBytes int64  `yaml:"max_response_bytes" mapstructure:"max_response_bytes"`
 }
 
 // Client is safe for concurrent use. Its cache and rate limit belong to one partition.

@@ -260,6 +260,44 @@ config:
     url: ""
   # @schema
   # type: object
+  # required: true
+  # @schema
+  # -- Desire Store gateway client. Disabled by default: the applier reads
+  # desires from Redis. When enabled, the applier lists desire references and
+  # fetches full records from the Desire Store gateway instead, and
+  # gatewayUrl, tokenFile and caBundleFile become required (enforced by the
+  # chart and by the applier's own config validation). tokenFile and
+  # caBundleFile are container paths - mounting the projected token and CA
+  # bundle into the pod is not wired up by this chart yet.
+  desireStore:
+    # @schema
+    # type: boolean
+    # required: true
+    # @schema
+    # -- Route desire discovery and status writes through the Desire Store gateway
+    enabled: false
+    # @schema
+    # type: string
+    # @schema
+    # -- Desire Store gateway HTTPS origin (required when enabled)
+    gatewayUrl: ""
+    # @schema
+    # type: string
+    # @schema
+    # -- Path to the projected Desire Store token file in the container (required when enabled)
+    tokenFile: ""
+    # @schema
+    # type: string
+    # @schema
+    # -- Path to the Desire Store gateway CA bundle file in the container (required when enabled)
+    caBundleFile: ""
+    # @schema
+    # type: integer
+    # @schema
+    # -- Reference list page size; 0 selects the client default (100)
+    pageSize: 0
+  # @schema
+  # type: object
   # @schema
   # Logging configuration
   log:

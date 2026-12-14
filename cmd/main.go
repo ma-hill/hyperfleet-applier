@@ -38,6 +38,7 @@ import (
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/discovery"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/leadership"
 	"github.com/openshift-hyperfleet/hyperfleet-applier/internal/reconciler"
+	desireclient "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/client"
 	desireredis "github.com/openshift-hyperfleet/hyperfleet-applier/pkg/desire/store/redis"
 )
 
@@ -149,6 +150,13 @@ func addConfigOverrideFlags(cmd *cobra.Command) {
 		"discovery-refresh-interval", "",
 		"REST discovery refresh interval. Env: HYPERFLEET_DISCOVERY_REFRESH_INTERVAL",
 	)
+	cmd.Flags().Bool("desire-store-enabled", false, "Enable Desire Store client. Env: HYPERFLEET_DESIRE_STORE_ENABLED")
+	cmd.Flags().String("desire-store-gateway-url", "",
+		"Desire Store gateway HTTPS origin. Env: HYPERFLEET_DESIRE_STORE_GATEWAY_URL")
+	cmd.Flags().String("desire-store-token-file", "",
+		"Projected desire store token file. Env: HYPERFLEET_DESIRE_STORE_TOKEN_FILE")
+	cmd.Flags().String("desire-store-ca-bundle-file", "",
+		"Desire store gateway CA bundle file. Env: HYPERFLEET_DESIRE_STORE_CA_BUNDLE_FILE")
 }
 
 func newVersionCommand() *cobra.Command {
@@ -222,17 +230,35 @@ func runServe(parent context.Context, cfg *config.Config) error {
 
 	pollInterval := cfg.PollInterval
 
+	reconcilers := []reconciler.Reconcilable{}
+	var desireClient *desireclient.Client
+	if cfg.Clients.DesireStore.Enabled {
+		desireClient, err = desireclient.New(cfg.Clients.DesireStore)
+		if err != nil {
+			return fmt.Errorf("build desire client: %w", err)
+		}
+		defer desireClient.Close()
+
+		reconcilers = append(reconcilers,
+			applydesire.New(store, store, dyn, mapper, cfg.ManagementCluster, desireClient),
+			deletedesire.New(store, store, dyn, mapper, cfg.ManagementCluster, desireClient))
+	} else {
+		reconcilers = append(reconcilers,
+			applydesire.New(store, store, dyn, mapper, cfg.ManagementCluster),
+			deletedesire.New(store, store, dyn, mapper, cfg.ManagementCluster))
+	}
+	readOpts := []readdesire.Option{}
+	if desireClient != nil {
+		readOpts = append(readOpts, readdesire.WithDesireClient(desireClient))
+	}
+	readReconciler := readdesire.New(store, store, dyn, mapper, cfg.ManagementCluster, pollInterval, readOpts...)
+
+	createRunnables := []reconciler.Runnable{serial.New(pollInterval, reconcilers...), readReconciler}
+
 	controllers := &partitionControllers{
-		interval: pollInterval,
-		syncPartition: func(ctx context.Context) error {
-			return store.SyncPartition(ctx, cfg.ManagementCluster)
-		},
-		runnables: []reconciler.Runnable{
-			serial.New(pollInterval,
-				applydesire.New(store, store, dyn, mapper, cfg.ManagementCluster),
-				deletedesire.New(store, store, dyn, mapper, cfg.ManagementCluster)),
-			readdesire.New(store, store, dyn, mapper, cfg.ManagementCluster, pollInterval),
-		},
+		interval:      pollInterval,
+		syncPartition: newSyncPartition(store, desireClient, cfg.ManagementCluster),
+		runnables:     createRunnables,
 	}
 	leader, err := leadership.New(leaseClient, namespace, cfg.ManagementCluster, uuid.NewString(), controllers)
 	if err != nil {
@@ -259,6 +285,24 @@ type partitionControllers struct {
 	syncPartition func(context.Context) error
 	runnables     []reconciler.Runnable
 	interval      time.Duration
+}
+
+// newSyncPartition builds the pre-start partition gate: a complete Redis
+// store scan, then (when the desire store gateway is enabled) a warm of the
+// client's reference-cache views for all three desire types (ADR-0028), so
+// the initial reconcile passes list from settled state.
+func newSyncPartition(
+	store *desireredis.Store, client *desireclient.Client, managementCluster string,
+) func(context.Context) error {
+	return func(ctx context.Context) error {
+		if err := store.SyncPartition(ctx, managementCluster); err != nil {
+			return err
+		}
+		if client != nil {
+			return client.SyncPartition(ctx)
+		}
+		return nil
+	}
 }
 
 func (p *partitionControllers) Start(ctx context.Context) error {

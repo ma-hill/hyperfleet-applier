@@ -71,13 +71,55 @@
           ],
           "title": "redis",
           "type": "object"
+        },
+        "desireStore": {
+          "additionalProperties": false,
+          "description": "Desire Store gateway client. Disabled by default: the applier reads desires from Redis. When enabled, the applier lists desire references and fetches full records from the Desire Store gateway instead, and gatewayUrl, tokenFile and caBundleFile become required (enforced by the chart and by the applier's own config validation). tokenFile and caBundleFile are container paths - mounting the projected token and CA bundle into the pod is not wired up by this chart yet.",
+          "properties": {
+            "caBundleFile": {
+              "default": "",
+              "description": "Path to the Desire Store gateway CA bundle file in the container (required when enabled)",
+              "title": "caBundleFile",
+              "type": "string"
+            },
+            "enabled": {
+              "default": false,
+              "description": "Route desire discovery and status writes through the Desire Store gateway",
+              "title": "enabled",
+              "type": "boolean"
+            },
+            "gatewayUrl": {
+              "default": "",
+              "description": "Desire Store gateway HTTPS origin (required when enabled)",
+              "title": "gatewayUrl",
+              "type": "string"
+            },
+            "pageSize": {
+              "default": 0,
+              "description": "Reference list page size; 0 selects the client default (100)",
+              "title": "pageSize",
+              "type": "integer"
+            },
+            "tokenFile": {
+              "default": "",
+              "description": "Path to the projected Desire Store token file in the container (required when enabled)",
+              "title": "tokenFile",
+              "type": "string"
+            }
+          },
+          "required": [
+            "enabled"
+          ],
+          "title": "desireStore",
+          "type": "object"
         }
       },
       "required": [
         "managementCluster",
         "pollInterval",
         "discoveryRefreshInterval",
-        "redis"
+        "redis",
+        "desireStore"
       ],
       "title": "config",
       "type": "object"

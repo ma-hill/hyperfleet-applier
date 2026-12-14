@@ -91,6 +91,11 @@ Validate configMap required values
 {{- if not .discoveryRefreshInterval }}
 {{- fail "discoveryRefreshInterval is required (or provide configOverride)" }}
 {{- end }}
+{{- if .desireStore.enabled }}
+{{- if or (not .desireStore.gatewayUrl) (not .desireStore.tokenFile) (not .desireStore.caBundleFile) }}
+{{- fail "config.desireStore.gatewayUrl, tokenFile and caBundleFile are required when config.desireStore.enabled=true" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -35,6 +35,12 @@ HyperFleet Applier - Kubernetes controller for reconciling ApplyDesire and Delet
 | config.pollInterval | string | `"1m"` | Polling interval for reconciliation loops (e.g., "5s", "1m") |
 | config.discoveryRefreshInterval | string | `"30s"` | Interval between Kubernetes discovery cache refreshes |
 | config.redis.url | string | `""` | Redis connection URL |
+| config.desireStore | object | `{"caBundleFile":"","enabled":false,"gatewayUrl":"","pageSize":0,"tokenFile":""}` | Desire Store gateway client. Disabled by default: the applier reads desires from Redis. When enabled, the applier lists desire references and fetches full records from the Desire Store gateway instead, and gatewayUrl, tokenFile and caBundleFile become required (enforced by the chart and by the applier's own config validation). tokenFile and caBundleFile are container paths - mounting the projected token and CA bundle into the pod is not wired up by this chart yet. |
+| config.desireStore.enabled | bool | `false` | Route desire discovery and status writes through the Desire Store gateway |
+| config.desireStore.gatewayUrl | string | `""` | Desire Store gateway HTTPS origin (required when enabled) |
+| config.desireStore.tokenFile | string | `""` | Path to the projected Desire Store token file in the container (required when enabled) |
+| config.desireStore.caBundleFile | string | `""` | Path to the Desire Store gateway CA bundle file in the container (required when enabled) |
+| config.desireStore.pageSize | int | `0` | Reference list page size; 0 selects the client default (100) |
 | config.log.level | string | `"info"` | Log level (e.g., "info", "debug", "warn", "error") |
 | config.log.format | string | `"json"` | Log format ("json" or "text") |
 | config.log.output | string | `"stdout"` | Log output destination ("stdout" or "stderr") |

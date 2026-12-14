@@ -74,7 +74,15 @@ func (c *Controller) sync(ctx context.Context, key desire.Identity) error {
 func (c *Controller) applyStatus(
 	ctx context.Context, id desire.Identity, compute func(d desire.ReadDesire) desire.ReadStatus,
 ) error {
-	d, err := c.status.GetReadDesire(ctx, id)
+	var (
+		d   desire.ReadDesire
+		err error
+	)
+	if c.client != nil {
+		d, err = c.client.GetReadDesire(ctx, id)
+	} else {
+		d, err = c.status.GetReadDesire(ctx, id)
+	}
 	if errors.Is(err, desire.ErrNotFound) {
 		return nil
 	}
@@ -89,7 +97,16 @@ func (c *Controller) applyStatus(
 		return nil
 	}
 
-	if _, err := c.status.UpdateReadDesireStatus(ctx, id, newStatus); err != nil {
+	// The gateway's WriteReadStatus is versionless, matching the store
+	// contract that a Read status write never checks or advances Version;
+	// unlike UpdateReadDesireStatus it returns no record, which this
+	// path doesn't use anyway.
+	if c.client != nil {
+		err = c.client.WriteReadStatus(ctx, id, newStatus)
+	} else {
+		_, err = c.status.UpdateReadDesireStatus(ctx, id, newStatus)
+	}
+	if err != nil {
 		c.failedWrites.Add(1)
 		logStatusWrite(ctx, id, statusWriteOutcomeFailed, err)
 		return fmt.Errorf("readdesire: update read desire status %s/%s: %w", id.Namespace, id.Name, err)

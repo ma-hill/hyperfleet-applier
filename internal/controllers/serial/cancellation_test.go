@@ -21,8 +21,14 @@ type cancelBeforeApplyStore struct {
 	cancel context.CancelFunc
 }
 
-func (s cancelBeforeApplyStore) GetApplyDesire(ctx context.Context, id desire.Identity) (desire.ApplyDesire, error) {
-	d, err := s.Store.GetApplyDesire(ctx, id)
+// Simulate lease loss after the list returns but before any desire is
+// reconciled: HYPERFLEET-1839 removed the pre-apply GetApplyDesire re-check,
+// so the list is the last store call before SSA. RunOnce must see the
+// canceled context before issuing the patch.
+func (s cancelBeforeApplyStore) ListApplyDesires(
+	ctx context.Context, managementCluster string,
+) ([]desire.ApplyDesire, error) {
+	d, err := s.Store.ListApplyDesires(ctx, managementCluster)
 	s.cancel()
 	return d, err
 }

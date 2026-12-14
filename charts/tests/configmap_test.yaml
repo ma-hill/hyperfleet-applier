@@ -37,6 +37,46 @@ tests:
               kubernetes:
                 kube_config_path: ""
 
+  - it: renders desire_store block when enabled
+    set:
+      config.managementCluster: test-cluster
+      config.redis.url: "redis://redis:6379/0"
+      config.desireStore.enabled: true
+      config.desireStore.gatewayUrl: "https://desire-store-gateway.hub.svc:8443"
+      config.desireStore.tokenFile: "/var/run/secrets/desire-store/token"
+      config.desireStore.caBundleFile: "/etc/desire-store/ca/ca-bundle.crt"
+      config.desireStore.pageSize: 250
+    asserts:
+      - isKind:
+          of: ConfigMap
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'desire_store:'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'enabled: true'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'gateway_url: "https://desire-store-gateway.hub.svc:8443"'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'token_file: "/var/run/secrets/desire-store/token"'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'ca_bundle_file: "/etc/desire-store/ca/ca-bundle.crt"'
+      - matchRegex:
+          path: data["config.yaml"]
+          pattern: 'page_size: 250'
+
+  - it: omits desire_store block when disabled (default)
+    set:
+      config.managementCluster: test-cluster
+      config.redis.url: "redis://redis:6379/0"
+    asserts:
+      - notMatchRegex:
+          path: data["config.yaml"]
+          pattern: 'desire_store:'
+
   - it: configOverride replaces template-generated config
     set:
       config.managementCluster: test-cluster
