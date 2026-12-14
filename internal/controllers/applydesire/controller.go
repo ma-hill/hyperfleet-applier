@@ -174,7 +174,16 @@ func (r *ApplyReconciler) reconcileOne(ctx context.Context, d desire.ApplyDesire
 		return nil
 	}
 
-	if _, err := r.status.UpdateApplyDesireStatus(ctx, d.Identity, newStatus, d.Version); err != nil {
+	// The status write goes to the same backend the record was read from:
+	// the gateway client when enabled, the Redis StatusStore otherwise.
+	// Both enforce the Version CAS and surface ErrVersionConflict, so the
+	// benign-race handling below is shared.
+	if r.client != nil {
+		err = r.client.WriteApplyStatus(ctx, d.Identity, newStatus, d.Version)
+	} else {
+		_, err = r.status.UpdateApplyDesireStatus(ctx, d.Identity, newStatus, d.Version)
+	}
+	if err != nil {
 		if errors.Is(err, desire.ErrVersionConflict) {
 			// Benign race; the next poll retries with the fresh version.
 			slog.DebugContext(ctx, "apply: status write lost a version race, will retry next pass",

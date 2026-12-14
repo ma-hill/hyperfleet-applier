@@ -178,9 +178,19 @@ func (r *DeleteReconciler) reconcileOne(ctx context.Context, d desire.DeleteDesi
 		return nil
 	}
 
-	// Step 4: Update DeleteDesire status with newStatus - will abort if context is canceled
-	if _, err := r.status.UpdateDeleteDesireStatus(ctx, d.Identity, newStatus, version); err != nil {
-		if errors.Is(err, desire.ErrVersionConflict) {
+	// Step 4: Update DeleteDesire status with newStatus - will abort if context is canceled.
+	// The status write goes to the same backend the record was read from:
+	// the gateway client when enabled, the Redis StatusStore otherwise.
+	// Both enforce the Version CAS and surface ErrVersionConflict, so the
+	// benign-race handling below is shared.
+	var writeErr error
+	if r.client != nil {
+		writeErr = r.client.WriteDeleteStatus(ctx, d.Identity, newStatus, version)
+	} else {
+		_, writeErr = r.status.UpdateDeleteDesireStatus(ctx, d.Identity, newStatus, version)
+	}
+	if writeErr != nil {
+		if errors.Is(writeErr, desire.ErrVersionConflict) {
 			slog.DebugContext(ctx, "delete: status write lost a version race, will retry next pass",
 				"identity", d.Identity,
 			)
@@ -190,7 +200,7 @@ func (r *DeleteReconciler) reconcileOne(ctx context.Context, d desire.DeleteDesi
 			// Context canceled during status write - abort
 			return ctx.Err()
 		}
-		return fmt.Errorf("delete: write status for %s: %w", util.DescribeIdentity(d.Identity), err)
+		return fmt.Errorf("delete: write status for %s: %w", util.DescribeIdentity(d.Identity), writeErr)
 	}
 	return nil
 }
