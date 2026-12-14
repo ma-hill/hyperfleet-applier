@@ -90,65 +90,68 @@ func New(
 // and is returned without being recorded on any desire's status.
 // The caller owns the poll loop; RunOnce is one pass.
 func (r *DeleteReconciler) RunOnce(ctx context.Context) error {
+	desires, err := r.listDesires(ctx)
+	if err != nil {
+		return err
+	}
+
 	var errs []error
-	if r.client != nil {
-		references, err := r.client.ListReferences(ctx, desire.TypeDelete)
-		if err != nil {
-			return fmt.Errorf("delete: list references for partition %q: %w", r.managementCluster, err)
+	for _, d := range desires {
+		// Stop promptly on cancellation instead of recording shutdown as a
+		// per-desire failure across every remaining desire.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("delete: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
 		}
-
-		for _, ref := range references {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("delete: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
+		if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
+			// Handles deadlineExceeded and context canceled
+			if ctx.Err() != nil {
+				return reconcileErr
 			}
-
-			d, err := r.client.GetDeleteDesire(ctx, ref.Identity)
-			if err != nil {
-				return fmt.Errorf("delete: get delete desire for partition %q: %w", r.managementCluster, err)
-			}
-			if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
-				// Handles deadlineExceeded and context canceled
-				if ctx.Err() != nil {
-					return reconcileErr
-				}
-				logCtx := hflog.WithResourceType(ctx, "delete_desire")
-				logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
-				slog.ErrorContext(logCtx, "delete: reconcile failed",
-					"identity", d.Identity,
-					"error", reconcileErr,
-				)
-				errs = append(errs, reconcileErr)
-			}
+			logCtx := hflog.WithResourceType(ctx, "delete_desire")
+			logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
+			slog.ErrorContext(logCtx, "delete: reconcile failed",
+				"identity", d.Identity,
+				"error", reconcileErr,
+			)
+			errs = append(errs, reconcileErr)
 		}
-	} else {
-		desires, err := r.spec.ListDeleteDesires(ctx, r.managementCluster)
-		if err != nil {
-			return fmt.Errorf("delete: list desires for partition %q: %w", r.managementCluster, err)
-		}
-		for _, d := range desires {
-			// Stop promptly on cancellation instead of recording shutdown as a
-			// per-desire failure across every remaining desire.
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("delete: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
-			}
-			if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
-				// Handles deadlineExceeded and context canceled
-				if ctx.Err() != nil {
-					return reconcileErr
-				}
-				logCtx := hflog.WithResourceType(ctx, "delete_desire")
-				logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
-				slog.ErrorContext(logCtx, "delete: reconcile failed",
-					"identity", d.Identity,
-					"error", reconcileErr,
-				)
-				errs = append(errs, reconcileErr)
-			}
-		}
-
 	}
 
 	return errors.Join(errs...)
+}
+
+// listDesires returns every DeleteDesire currently listed for the partition,
+// from whichever source this reconciler is bound to: the desire store
+// gateway (one ListReferences call plus one GetDeleteDesire per reference)
+// when the client is set, or the SpecStore otherwise. A failure partway
+// through the gateway path aborts the whole list rather than skipping a
+// reference: RunOnce must see either the complete set or none of it, or a
+// desire that failed to fetch would be silently skipped this pass.
+func (r *DeleteReconciler) listDesires(ctx context.Context) ([]desire.DeleteDesire, error) {
+	if r.client == nil {
+		desires, err := r.spec.ListDeleteDesires(ctx, r.managementCluster)
+		if err != nil {
+			return nil, fmt.Errorf("delete: list desires for partition %q: %w", r.managementCluster, err)
+		}
+		return desires, nil
+	}
+
+	references, err := r.client.ListReferences(ctx, desire.TypeDelete)
+	if err != nil {
+		return nil, fmt.Errorf("delete: list references for partition %q: %w", r.managementCluster, err)
+	}
+	desires := make([]desire.DeleteDesire, 0, len(references))
+	for _, ref := range references {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("delete: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
+		}
+		d, err := r.client.GetDeleteDesire(ctx, ref.Identity)
+		if err != nil {
+			return nil, fmt.Errorf("delete: get delete desire for partition %q: %w", r.managementCluster, err)
+		}
+		desires = append(desires, d)
+	}
+	return desires, nil
 }
 
 // reconcileOne deletes a resource from the cluster and writes the resulting

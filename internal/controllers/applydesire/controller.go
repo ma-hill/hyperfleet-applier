@@ -85,72 +85,74 @@ func New(
 // cancellation aborts immediately and is not written as status.
 // The caller owns the poll loop; RunOnce is one pass.
 func (r *ApplyReconciler) RunOnce(ctx context.Context) error {
+	desires, err := r.listDesires(ctx)
+	if err != nil {
+		return err
+	}
+
 	var errs []error
-
-	if r.client != nil {
-		references, err := r.client.ListReferences(ctx, desire.TypeApply)
-		if err != nil {
-			return fmt.Errorf("apply: list references for partition %q: %w", r.managementCluster, err)
+	for _, d := range desires {
+		// Do not record shutdown as a per-desire failure.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("apply: reconcile aborted for management cluster %q: %w", r.managementCluster, ctxErr)
 		}
-		for _, ref := range references {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("apply: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
-			}
-
-			d, err := r.client.GetApplyDesire(ctx, ref.Identity)
-			if err != nil {
-				return fmt.Errorf("apply: get apply desire for partition %q: %w", r.managementCluster, err)
-			}
-			if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
-				// Handles deadlineExceeded and context canceled
-				if ctx.Err() != nil {
-					return reconcileErr
-				}
-				logCtx := hflog.WithResourceType(ctx, "apply_desire")
-				logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
-				slog.ErrorContext(logCtx, "apply: reconcile failed",
-					"identity", d.Identity,
-					"error", reconcileErr,
+		// Handles deadlineExceeded, context canceled, and stale leadership.
+		// The stale gate cancels the run context too, but classifying the
+		// error here aborts the pass without logging a failure per desire.
+		if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
+			if errors.Is(reconcileErr, context.Canceled) || errors.Is(reconcileErr, context.DeadlineExceeded) ||
+				errors.Is(reconcileErr, reconciler.ErrLeadershipStale) {
+				return fmt.Errorf(
+					"apply: reconcile desire %s: %w",
+					util.DescribeIdentity(d.Identity), reconcileErr,
 				)
-				errs = append(errs, reconcileErr)
 			}
+			// WithResourceID carries a display-only identity string.
+			logCtx := hflog.WithResourceType(ctx, "apply_desire")
+			logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
+			slog.ErrorContext(logCtx, "apply: reconcile failed",
+				"identity", d.Identity,
+				"error", reconcileErr,
+			)
+			errs = append(errs, reconcileErr)
 		}
-
-	} else {
-		desires, err := r.spec.ListApplyDesires(ctx, r.managementCluster)
-		if err != nil {
-			return fmt.Errorf("apply: list apply desires for management cluster %q: %w", r.managementCluster, err)
-		}
-		for _, d := range desires {
-			// Do not record shutdown as a per-desire failure.
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return fmt.Errorf("apply: reconcile aborted for management cluster %q: %w", r.managementCluster, ctxErr)
-			}
-			// Handles deadlineExceeded, context canceled, and stale leadership.
-			// The stale gate cancels the run context too, but classifying the
-			// error here aborts the pass without logging a failure per desire.
-			if reconcileErr := r.reconcileOne(ctx, d); reconcileErr != nil {
-				if errors.Is(reconcileErr, context.Canceled) || errors.Is(reconcileErr, context.DeadlineExceeded) ||
-					errors.Is(reconcileErr, reconciler.ErrLeadershipStale) {
-					return fmt.Errorf(
-						"apply: reconcile desire %s: %w",
-						util.DescribeIdentity(d.Identity), reconcileErr,
-					)
-				}
-				// WithResourceID carries a display-only identity string.
-				logCtx := hflog.WithResourceType(ctx, "apply_desire")
-				logCtx = hflog.WithResourceID(logCtx, util.DescribeIdentity(d.Identity))
-				slog.ErrorContext(logCtx, "apply: reconcile failed",
-					"identity", d.Identity,
-					"error", reconcileErr,
-				)
-				errs = append(errs, reconcileErr)
-			}
-		}
-
 	}
 
 	return errors.Join(errs...)
+}
+
+// listDesires returns every ApplyDesire currently listed for the partition,
+// from whichever source this reconciler is bound to: the desire store
+// gateway (one ListReferences call plus one GetApplyDesire per reference)
+// when the client is set, or the SpecStore otherwise. A failure partway
+// through the gateway path aborts the whole list rather than skipping a
+// reference: RunOnce must see either the complete set or none of it, or a
+// desire that failed to fetch would be silently skipped this pass.
+func (r *ApplyReconciler) listDesires(ctx context.Context) ([]desire.ApplyDesire, error) {
+	if r.client == nil {
+		desires, err := r.spec.ListApplyDesires(ctx, r.managementCluster)
+		if err != nil {
+			return nil, fmt.Errorf("apply: list apply desires for management cluster %q: %w", r.managementCluster, err)
+		}
+		return desires, nil
+	}
+
+	references, err := r.client.ListReferences(ctx, desire.TypeApply)
+	if err != nil {
+		return nil, fmt.Errorf("apply: list references for partition %q: %w", r.managementCluster, err)
+	}
+	desires := make([]desire.ApplyDesire, 0, len(references))
+	for _, ref := range references {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("apply: reconcile aborted for partition %q: %w", r.managementCluster, ctxErr)
+		}
+		d, err := r.client.GetApplyDesire(ctx, ref.Identity)
+		if err != nil {
+			return nil, fmt.Errorf("apply: get apply desire for partition %q: %w", r.managementCluster, err)
+		}
+		desires = append(desires, d)
+	}
+	return desires, nil
 }
 
 // reconcileOne parses d, resolves its target, applies it via SSA, and writes
