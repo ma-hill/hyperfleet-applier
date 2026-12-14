@@ -157,6 +157,9 @@ func addConfigOverrideFlags(cmd *cobra.Command) {
 		"Projected desire store token file. Env: HYPERFLEET_DESIRE_STORE_TOKEN_FILE")
 	cmd.Flags().String("desire-store-ca-bundle-file", "",
 		"Desire store gateway CA bundle file. Env: HYPERFLEET_DESIRE_STORE_CA_BUNDLE_FILE")
+	cmd.Flags().Int("desire-store-page-size", 0,
+		"Desire Store reference list page size; 0 selects the client default (100). "+
+			"Env: HYPERFLEET_DESIRE_STORE_PAGE_SIZE")
 }
 
 func newVersionCommand() *cobra.Command {
