@@ -1,0 +1,29 @@
+suite: Deployment
+templates:
+  - templates/deployment.yaml
+  - templates/configmap.yaml
+set:
+  image.registry: quay.io
+  image.repository: openshift-hyperfleet/hyperfleet-applier
+  image.tag: test
+  config.managementCluster: test-cluster
+  config.redis.url: redis://redis:6379/0
+  rbac.devModeWildcard: true
+
+tests:
+  - it: container args include serve subcommand and config path
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: ["serve", "--config", "/etc/hyperfleet/config.yaml"]
+
+  - it: mounts ConfigMap volume at /etc/hyperfleet read-only
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: config
+            mountPath: /etc/hyperfleet
+            readOnly: true

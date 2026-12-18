@@ -1,0 +1,126 @@
+suite: RBAC
+templates:
+  - templates/rbac.yaml
+  - templates/deployment.yaml
+  - templates/configmap.yaml
+set:
+  image.registry: quay.io
+  image.repository: openshift-hyperfleet/hyperfleet-applier
+  image.tag: test
+  config.managementCluster: test-cluster
+  config.redis.url: redis://redis:6379/0
+
+tests:
+  # ─── Positive rendering ───────────────────────────────────────────────
+
+  - it: renders ClusterRole rules for each explicit allowlist entry
+    set:
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+    template: templates/rbac.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["configmaps"]
+            verbs: ["get", "list", "watch", "create", "patch", "delete"]
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["deployments"]
+            verbs: ["get", "list", "watch", "create", "patch", "delete"]
+
+  - it: renders ClusterRoleBinding with explicit allowlist
+    set:
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+    template: templates/rbac.yaml
+    documentIndex: 1
+    asserts:
+      - isKind:
+          of: ClusterRoleBinding
+
+  - it: renders wildcard ClusterRole when devModeWildcard is true
+    set:
+      rbac.devModeWildcard: true
+    template: templates/rbac.yaml
+    documentIndex: 0
+    asserts:
+      - isKind:
+          of: ClusterRole
+      - equal:
+          path: rules[0].apiGroups
+          value: ["*"]
+      - equal:
+          path: rules[0].resources
+          value: ["*"]
+
+  # ─── Validation failures ──────────────────────────────────────────────
+  # validateValues is called on line 1 of deployment.yaml and aborts before the
+  # configmap include, so only deployment.yaml needs to be in scope here.
+
+  - it: rejects empty allowlist when devModeWildcard is false
+    templates:
+      - templates/deployment.yaml
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects wildcard apiGroups in allowlist
+    templates:
+      - templates/deployment.yaml
+    set:
+      rbac.allowlist:
+        - apiGroups: ["*"]
+          resources: ["configmaps"]
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects wildcard resources in allowlist
+    templates:
+      - templates/deployment.yaml
+    set:
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["*"]
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects empty apiGroups array
+    templates:
+      - templates/deployment.yaml
+    set:
+      rbac.allowlist:
+        - apiGroups: []
+          resources: ["configmaps"]
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects empty resources array
+    templates:
+      - templates/deployment.yaml
+    set:
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: []
+    asserts:
+      - failedTemplate: {}
+
+  - it: rejects devModeWildcard combined with a non-empty allowlist
+    templates:
+      - templates/deployment.yaml
+    set:
+      rbac.devModeWildcard: true
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["configmaps"]
+    asserts:
+      - failedTemplate: {}
