@@ -238,7 +238,7 @@ lint-helm: ## Lint Helm chart
 install-helm-plugins: ## Install required Helm plugins at pinned versions
 	@$(HELM) plugin list | grep -q unittest \
 	|| $(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
-		--version "$${HELM_UNITTEST_VERSION}" --verify=false
+		--version "$(HELM_UNITTEST_VERSION)" --verify=false
 
 .PHONY: test-helm-unit
 test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
