@@ -72,7 +72,8 @@ tests:
     templates:
       - templates/deployment.yaml
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessageRE: "rbac\\.allowlist must not be empty"
 
   - it: rejects wildcard apiGroups in allowlist
     templates:
@@ -82,7 +83,8 @@ tests:
         - apiGroups: ["*"]
           resources: ["configmaps"]
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessageRE: "apiGroups contains"
 
   - it: rejects wildcard resources in allowlist
     templates:
@@ -92,7 +94,8 @@ tests:
         - apiGroups: [""]
           resources: ["*"]
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessageRE: "resources contains"
 
   - it: rejects empty apiGroups array
     templates:
@@ -102,7 +105,8 @@ tests:
         - apiGroups: []
           resources: ["configmaps"]
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessageRE: "apiGroups must not be empty"
 
   - it: rejects empty resources array
     templates:
@@ -112,7 +116,8 @@ tests:
         - apiGroups: [""]
           resources: []
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessageRE: "resources must not be empty"
 
   - it: rejects devModeWildcard combined with a non-empty allowlist
     templates:
@@ -123,4 +128,5 @@ tests:
         - apiGroups: [""]
           resources: ["configmaps"]
     asserts:
-      - failedTemplate: {}
+      - failedTemplate:
+          errorMessageRE: "mutually exclusive"

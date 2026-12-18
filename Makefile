@@ -223,17 +223,6 @@ verify-helm-docs: ## Verify chart README is up to date
 	@git diff --exit-code charts/README.md > /dev/null 2>&1 || \
 		(echo "ERROR: charts/README.md is out of date. Run 'make helm-docs' and commit the result." && exit 1)
 
-.PHONY: lint-helm
-lint-helm: ## Lint Helm chart
-	$(HELM) lint charts/ \
-		--set image.registry=quay.io \
-		--set image.repository=openshift-hyperfleet/hyperfleet-applier \
-		--set image.tag=test \
-		--set config.managementCluster=test-cluster \
-		--set config.pollInterval=5s \
-		--set config.redis.url=redis://redis:6379/0 \
-		--set rbac.devModeWildcard=true
-
 .PHONY: install-helm-plugins
 install-helm-plugins: ## Install required Helm plugins at pinned versions
 	@$(HELM) plugin list | grep -q unittest \
@@ -245,5 +234,5 @@ test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
 	$(HELM) unittest charts/
 
 .PHONY: test-helm
-test-helm: verify-helm-docs lint-helm test-helm-unit ## Test Helm charts (config validation, schema validation)
+test-helm: verify-helm-docs test-helm-unit ## Test Helm charts (config validation, schema validation)
 	@HELM="$(HELM)" KUBECONFORM="$(KUBECONFORM)" YQ="$(YQ)" ./scripts/test-helm.sh

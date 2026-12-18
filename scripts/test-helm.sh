@@ -62,6 +62,17 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "Testing Helm charts..."
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
+# ─── Lint ─────────────────────────────────────────────────────────────
+
+run_test "helm lint"
+
+if ! $HELM lint "$CHART_DIR" "${DEFAULT_SETS[@]}" --set rbac.devModeWildcard=true; then
+  fail "helm lint failed"
+fi
+
+pass "helm lint"
+
+
 # ─── ConfigMap validation ─────────────────────────────────────────────
 #
 # Rendering and schema tests live in charts/tests/ (helm unittest).
@@ -111,13 +122,21 @@ pass "Rendered config.yaml passes Go validation"
 
 # ─── Kubeconform schema validation ────────────────────────────────────
 
-run_test "rendered manifests pass Kubernetes schema validation"
+run_test "rendered manifests pass Kubernetes schema validation (devModeWildcard)"
 
 if ! render --set rbac.devModeWildcard=true | kubeconform_validate; then
   fail "kubeconform schema validation failed"
 fi
 
-pass "Rendered manifests pass Kubernetes schema validation"
+pass "Rendered manifests pass Kubernetes schema validation (devModeWildcard)"
+
+run_test "rendered manifests pass Kubernetes schema validation (explicit allowlist)"
+
+if ! render --set-json 'rbac.allowlist=[{"apiGroups":[""],"resources":["configmaps"]}]' | kubeconform_validate; then
+  fail "kubeconform schema validation failed"
+fi
+
+pass "Rendered manifests pass Kubernetes schema validation (explicit allowlist)"
 
 # ─── Summary ──────────────────────────────────────────────────────────
 
