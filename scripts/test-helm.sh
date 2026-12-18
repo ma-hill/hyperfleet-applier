@@ -5,7 +5,14 @@ CHART_DIR="${CHART_DIR:-charts}"
 RELEASE_NAME="${RELEASE_NAME:-test-release}"
 
 HELM="${HELM:-helm}"
+KUBECONFORM="${KUBECONFORM:-kubeconform}"
 YQ="${YQ:-yq}"
+
+KUBECONFORM_FLAGS=(
+  -strict
+  -kubernetes-version 1.30.0
+  -schema-location default
+)
 
 DEFAULT_SETS=(
   --set image.registry=quay.io
@@ -24,6 +31,12 @@ render() {
   # HELM may be a multi-word command (e.g. go tool -modfile=tools/go.mod helm)
   # shellcheck disable=SC2086
   $HELM template "$RELEASE_NAME" "$CHART_DIR" "${DEFAULT_SETS[@]}" "$@"
+}
+
+kubeconform_validate() {
+  # KUBECONFORM may be a multi-word command (e.g. go tool -modfile=tools/go.mod kubeconform)
+  # shellcheck disable=SC2086
+  $KUBECONFORM "${KUBECONFORM_FLAGS[@]}" "$@"
 }
 
 run_test() {
@@ -95,6 +108,16 @@ if ! "$APPLIER_BIN" config-dump --config "$OVERRIDE_FILE" > /dev/null 2>&1; then
 fi
 
 pass "Rendered config.yaml passes Go validation"
+
+# ─── Kubeconform schema validation ────────────────────────────────────
+
+run_test "rendered manifests pass Kubernetes schema validation"
+
+if ! render --set rbac.devModeWildcard=true | kubeconform_validate; then
+  fail "kubeconform schema validation failed"
+fi
+
+pass "Rendered manifests pass Kubernetes schema validation"
 
 # ─── Summary ──────────────────────────────────────────────────────────
 

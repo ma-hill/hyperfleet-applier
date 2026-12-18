@@ -225,18 +225,25 @@ verify-helm-docs: ## Verify chart README is up to date
 
 .PHONY: lint-helm
 lint-helm: ## Lint Helm chart
-	$(HELM) lint charts/
+	$(HELM) lint charts/ \
+		--set image.registry=quay.io \
+		--set image.repository=openshift-hyperfleet/hyperfleet-applier \
+		--set image.tag=test \
+		--set config.managementCluster=test-cluster \
+		--set config.pollInterval=5s \
+		--set config.redis.url=redis://redis:6379/0 \
+		--set rbac.devModeWildcard=true
 
 .PHONY: install-helm-plugins
 install-helm-plugins: ## Install required Helm plugins at pinned versions
 	@$(HELM) plugin list | grep -q unittest \
 	|| $(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
-		--version $(HELM_UNITTEST_VERSION) --verify=false
+		--version "$${HELM_UNITTEST_VERSION}" --verify=false
 
 .PHONY: test-helm-unit
 test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
 	$(HELM) unittest charts/
 
 .PHONY: test-helm
-test-helm: verify-helm-docs lint-helm test-helm-unit ## Test Helm charts (config validation)
-	@HELM="$(HELM)" YQ="$(YQ)" ./scripts/test-helm.sh
+test-helm: verify-helm-docs lint-helm test-helm-unit ## Test Helm charts (config validation, schema validation)
+	@HELM="$(HELM)" KUBECONFORM="$(KUBECONFORM)" YQ="$(YQ)" ./scripts/test-helm.sh
