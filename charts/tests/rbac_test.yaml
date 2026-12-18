@@ -9,6 +9,8 @@ set:
   image.tag: test
   config.managementCluster: test-cluster
   config.redis.url: redis://redis:6379/0
+release:
+  namespace: hyperfleet
 
 tests:
   # ─── Positive rendering ───────────────────────────────────────────────
@@ -48,6 +50,18 @@ tests:
     asserts:
       - isKind:
           of: ClusterRoleBinding
+      - equal:
+          path: roleRef.kind
+          value: ClusterRole
+      - equal:
+          path: roleRef.apiGroup
+          value: rbac.authorization.k8s.io
+      - equal:
+          path: subjects[0].kind
+          value: ServiceAccount
+      - equal:
+          path: subjects[0].namespace
+          value: hyperfleet
 
   - it: renders wildcard ClusterRole when devModeWildcard is true
     set:
@@ -63,6 +77,9 @@ tests:
       - equal:
           path: rules[0].resources
           value: ["*"]
+      - equal:
+          path: rules[0].verbs
+          value: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
   # ─── Validation failures ──────────────────────────────────────────────
   # validateValues is called on line 1 of deployment.yaml and aborts before the

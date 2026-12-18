@@ -234,5 +234,5 @@ test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
 	$(HELM) unittest charts/
 
 .PHONY: test-helm
-test-helm: verify-helm-docs test-helm-unit ## Test Helm charts (config validation, schema validation)
+test-helm: verify-helm-docs test-helm-unit ## Test Helm  charts (lint, config validation, schema validation)
 	@HELM="$(HELM)" KUBECONFORM="$(KUBECONFORM)" YQ="$(YQ)" ./scripts/test-helm.sh

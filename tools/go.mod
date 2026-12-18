@@ -138,7 +138,7 @@ require (
 	github.com/go-toolsmith/typep v1.1.0 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-xmlfmt/xmlfmt v1.1.3 // indirect
-	github.com/gobwas/glob v1.1.0 // indirect
+	github.com/gobwas/glob v0.2.3 // indirect
 	github.com/goccy/go-json v0.10.6 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/godoc-lint/godoc-lint v0.11.2 // indirect
@@ -351,8 +351,3 @@ require (
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
-
-// helm.sh/helm/v4 upgraded gobwas/glob to v1.1.0, which removed the glob.Glob
-// interface type that golangci-lint linters (depguard, protogetter, wrapcheck)
-// still depend on. Pin back to v0.2.3 until those linters are updated.
-replace github.com/gobwas/glob => github.com/gobwas/glob v0.2.3

@@ -65,7 +65,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 # ─── Lint ─────────────────────────────────────────────────────────────
 
 run_test "helm lint"
-
+# shellcheck disable=SC2086
 if ! $HELM lint "$CHART_DIR" "${DEFAULT_SETS[@]}" --set rbac.devModeWildcard=true; then
   fail "helm lint failed"
 fi
