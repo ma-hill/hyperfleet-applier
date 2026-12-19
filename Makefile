@@ -231,7 +231,7 @@ install-helm-plugins: ## Install required Helm plugins at pinned versions
 
 .PHONY: test-helm-unit
 test-helm-unit: install-helm-plugins ## Run Helm chart unit tests
-	$(HELM) unittest charts/
+	$(HELM) unittest -v charts/tests/values/common.yaml charts/
 
 .PHONY: test-helm
 test-helm: verify-helm-docs test-helm-unit ## Test Helm  charts (lint, config validation, schema validation)

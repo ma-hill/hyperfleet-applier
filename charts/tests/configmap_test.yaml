@@ -1,11 +1,6 @@
-suite: ConfigMap tests
+suite: ConfigMap
 templates:
   - templates/configmap.yaml
-set:
-  image.registry: quay.io
-  image.repository: openshift-hyperfleet/hyperfleet-applier
-  image.tag: test
-  rbac.devModeWildcard: true
 
 tests:
   - it: renders config.yaml from values
@@ -51,10 +46,10 @@ tests:
           of: ConfigMap
       - matchRegex:
           path: data["config.yaml"]
-          pattern: 'desire_store:'
+          pattern: "desire_store:"
       - matchRegex:
           path: data["config.yaml"]
-          pattern: 'enabled: true'
+          pattern: "enabled: true"
       - matchRegex:
           path: data["config.yaml"]
           pattern: 'gateway_url: "https://desire-store-gateway.hub.svc:8443"'
@@ -66,7 +61,7 @@ tests:
           pattern: 'ca_bundle_file: "/etc/desire-store/ca/ca-bundle.crt"'
       - matchRegex:
           path: data["config.yaml"]
-          pattern: 'page_size: 250'
+          pattern: "page_size: 250"
 
   - it: omits desire_store block when disabled (default)
     set:
@@ -75,7 +70,7 @@ tests:
     asserts:
       - notMatchRegex:
           path: data["config.yaml"]
-          pattern: 'desire_store:'
+          pattern: "desire_store:"
 
   - it: configOverride replaces template-generated config
     set:
@@ -171,3 +166,18 @@ tests:
       - notMatchRegex:
           path: data["config.yaml"]
           pattern: "poll_interval: 5s"
+
+  - it: fails when required config values are missing
+    set:
+      config.managementCluster: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "config\\.managementCluster and redis\\.url is required"
+
+  - it: fails when desireStore is enabled without required fields
+    set:
+      config.desireStore.enabled: true
+      config.desireStore.gatewayUrl: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "config\\.desireStore\\.gatewayUrl.*are required"

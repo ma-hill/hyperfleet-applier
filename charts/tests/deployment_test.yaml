@@ -2,13 +2,6 @@ suite: Deployment
 templates:
   - templates/deployment.yaml
   - templates/configmap.yaml
-set:
-  image.registry: quay.io
-  image.repository: openshift-hyperfleet/hyperfleet-applier
-  image.tag: test
-  config.managementCluster: test-cluster
-  config.redis.url: redis://redis:6379/0
-  rbac.devModeWildcard: true
 
 tests:
   - it: container args include serve subcommand and config path
@@ -27,3 +20,101 @@ tests:
             name: config
             mountPath: /etc/hyperfleet
             readOnly: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: config
+            configMap:
+              name: RELEASE-NAME-hyperfleet-applier
+
+  - it: renders full image name and pullPolicy
+    template: templates/deployment.yaml
+    set:
+      image.registry: quay.io
+      image.repository: test-repo/hyperfleet-applier
+      image.tag: image-check
+      image.pullPolicy: Always
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: quay.io/test-repo/hyperfleet-applier:image-check
+      - equal:
+          path: spec.template.spec.containers[0].imagePullPolicy
+          value: Always
+
+  - it: sets replicaCount from values
+    template: templates/deployment.yaml
+    set:
+      replicaCount: 3
+    asserts:
+      - equal:
+          path: spec.replicas
+          value: 3
+
+  - it: includes a sha256 checksum/config annotation
+    template: templates/deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.metadata.annotations["checksum/config"]
+          pattern: "^[a-f0-9]{64}$"
+
+  - it: merges custom podAnnotations and podLabels
+    template: templates/deployment.yaml
+    set:
+      podAnnotations:
+        prometheus.io/scrape: "true"
+      podLabels:
+        team: hyperfleet
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["prometheus.io/scrape"]
+          value: "true"
+      - equal:
+          path: spec.template.metadata.labels.team
+          value: hyperfleet
+
+  - it: sets podSecurityContext and container securityContext
+    template: templates/deployment.yaml
+    set:
+      podSecurityContext:
+        runAsNonRoot: true
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
+
+  - it: sets container resource requests and limits
+    template: templates/deployment.yaml
+    set:
+      resources:
+        requests:
+          cpu: 100m
+          memory: 128Mi
+        limits:
+          cpu: 500m
+          memory: 256Mi
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.cpu
+          value: 100m
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 256Mi
+
+  - it: sets custom serviceAccountName when specified
+    template: templates/deployment.yaml
+    set:
+      serviceAccount.name: custom-sa
+    asserts:
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: custom-sa

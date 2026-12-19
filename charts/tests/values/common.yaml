@@ -1,0 +1,11 @@
+image:
+  registry: quay.io
+  repository: openshift-hyperfleet/hyperfleet-applier
+  tag: test
+
+rbac:
+  devModeWildcard: true
+config:
+  managementCluster: test-cluster
+  redis:
+    url: redis://redis:6379/0

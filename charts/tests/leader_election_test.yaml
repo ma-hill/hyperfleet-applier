@@ -2,11 +2,7 @@ suite: Leader election
 templates:
   - templates/leader-election-rbac.yaml
 set:
-  image.registry: quay.io
-  image.repository: openshift-hyperfleet/hyperfleet-applier
-  image.tag: test
-  config.managementCluster: test-cluster
-  config.redis.url: redis://redis:6379
+  rbac.create: true
   rbac.allowlist:
     - apiGroups: [""]
       resources: ["configmaps"]
@@ -28,6 +24,7 @@ tests:
             - apiGroups: ["coordination.k8s.io"]
               resources: ["leases"]
               verbs: ["get", "create", "update"]
+
   - it: binds the release service account
     template: templates/leader-election-rbac.yaml
     documentIndex: 1
@@ -35,15 +32,22 @@ tests:
       - isKind:
           of: RoleBinding
       - equal:
-          path: subjects[0].namespace
-          value: hyperfleet
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: RELEASE-NAME-hyperfleet-applier
+              namespace: hyperfleet
       - equal:
-          path: roleRef.kind
-          value: Role
+          path: roleRef
+          value:
+            kind: Role
+            name: RELEASE-NAME-hyperfleet-applier-leader-election
+            apiGroup: rbac.authorization.k8s.io
+
   - it: omits election RBAC when externally managed
     template: templates/leader-election-rbac.yaml
     set:
       rbac.create: false
     asserts:
       - hasDocuments:
-          count: 0
+        count: 0

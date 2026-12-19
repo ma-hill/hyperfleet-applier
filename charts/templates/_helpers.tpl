@@ -102,13 +102,14 @@ Validate configMap required values
 
 
 {{/*
-Validate required values
+Validate RBAC required values
 */}}
-{{- define "hyperfleet-applier.validateValues" -}}
-{{- if and .Values.rbac.create (not .Values.rbac.devModeWildcard) (not .Values.rbac.allowlist) }}
+{{- define "hyperfleet-applier.validateRbac" -}}
+{{- if .Values.rbac.create }}
+{{- if and (not .Values.rbac.devModeWildcard) (not .Values.rbac.allowlist) }}
 {{- fail "rbac.allowlist must not be empty when rbac.create=true and rbac.devModeWildcard=false. Populate an explicit GVR allowlist, or set rbac.devModeWildcard=true for local/dev only (see chart README warning)." }}
 {{- end }}
-{{- if and .Values.rbac.create .Values.rbac.devModeWildcard .Values.rbac.allowlist }}
+{{- if and .Values.rbac.devModeWildcard .Values.rbac.allowlist }}
 {{- fail "rbac.devModeWildcard=true and rbac.allowlist are mutually exclusive. The wildcard silently overrides the allowlist — remove the allowlist entries or set rbac.devModeWildcard=false." }}
 {{- end }}
 {{- range $i, $entry := .Values.rbac.allowlist }}
@@ -126,6 +127,7 @@ Validate required values
 {{- range $entry.resources }}
 {{- if eq . "*" }}
 {{- fail (printf "rbac.allowlist[%d].resources contains \"*\". Wildcards are not allowed in the explicit allowlist — use rbac.devModeWildcard=true for dev/local only." $i) }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

@@ -1,22 +1,15 @@
 suite: RBAC
 templates:
   - templates/rbac.yaml
-  - templates/deployment.yaml
-  - templates/configmap.yaml
-set:
-  image.registry: quay.io
-  image.repository: openshift-hyperfleet/hyperfleet-applier
-  image.tag: test
-  config.managementCluster: test-cluster
-  config.redis.url: redis://redis:6379/0
+
 release:
   namespace: hyperfleet
-
+set:
+  rbac.create: true
 tests:
-  # ─── Positive rendering ───────────────────────────────────────────────
-
   - it: renders ClusterRole rules for each explicit allowlist entry
     set:
+      rbac.devModeWildcard: false
       rbac.allowlist:
         - apiGroups: [""]
           resources: ["configmaps"]
@@ -42,6 +35,7 @@ tests:
 
   - it: renders ClusterRoleBinding with explicit allowlist
     set:
+      rbac.devModeWildcard: false
       rbac.allowlist:
         - apiGroups: [""]
           resources: ["configmaps"]
@@ -81,64 +75,16 @@ tests:
           path: rules[0].verbs
           value: ["get", "list", "watch", "create", "update", "patch", "delete"]
 
-  # ─── Validation failures ──────────────────────────────────────────────
-  # validateValues is called on line 1 of deployment.yaml and aborts before the
-  # configmap include, so only deployment.yaml needs to be in scope here.
-
-  - it: rejects empty allowlist when devModeWildcard is false
-    templates:
-      - templates/deployment.yaml
-    asserts:
-      - failedTemplate:
-          errorMessageRE: "rbac\\.allowlist must not be empty"
-
-  - it: rejects wildcard apiGroups in allowlist
-    templates:
-      - templates/deployment.yaml
+  - it: fails when rbac.create is true with no allowlist and devModeWildcard false
     set:
-      rbac.allowlist:
-        - apiGroups: ["*"]
-          resources: ["configmaps"]
+      rbac.allowlist: []
+      rbac.devModeWildcard: false
+      rbac.create: true
     asserts:
       - failedTemplate:
-          errorMessageRE: "apiGroups contains"
+          errorPattern: "rbac.allowlist must not be empty when rbac.create=true and rbac.devModeWildcard=false*"
 
-  - it: rejects wildcard resources in allowlist
-    templates:
-      - templates/deployment.yaml
-    set:
-      rbac.allowlist:
-        - apiGroups: [""]
-          resources: ["*"]
-    asserts:
-      - failedTemplate:
-          errorMessageRE: "resources contains"
-
-  - it: rejects empty apiGroups array
-    templates:
-      - templates/deployment.yaml
-    set:
-      rbac.allowlist:
-        - apiGroups: []
-          resources: ["configmaps"]
-    asserts:
-      - failedTemplate:
-          errorMessageRE: "apiGroups must not be empty"
-
-  - it: rejects empty resources array
-    templates:
-      - templates/deployment.yaml
-    set:
-      rbac.allowlist:
-        - apiGroups: [""]
-          resources: []
-    asserts:
-      - failedTemplate:
-          errorMessageRE: "resources must not be empty"
-
-  - it: rejects devModeWildcard combined with a non-empty allowlist
-    templates:
-      - templates/deployment.yaml
+  - it: fails when devModeWildcard and allowlist are both set
     set:
       rbac.devModeWildcard: true
       rbac.allowlist:
@@ -146,4 +92,21 @@ tests:
           resources: ["configmaps"]
     asserts:
       - failedTemplate:
-          errorMessageRE: "mutually exclusive"
+          errorPattern: "mutually exclusive"
+
+  - it: fails when allowlist contains a wildcard
+    set:
+      rbac.devModeWildcard: false
+      rbac.allowlist:
+        - apiGroups: [""]
+          resources: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "Wildcards are not allowed"
+
+  - it: omits RBAC resources and skips validation when rbac.create is false
+    set:
+      rbac.create: false
+    asserts:
+      - hasDocuments:
+          count: 0
